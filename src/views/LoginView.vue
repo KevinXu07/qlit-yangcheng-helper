@@ -87,6 +87,40 @@ function clearSession(): void {
   });
 }
 
+function confirmStartCapture(): void {
+  dialog.warning({
+    title: "开始自动抓取",
+    content:
+      "将把系统代理临时设为 127.0.0.1，并在当前用户证书库安装本地 CA，仅解密 pass.qlit.edu.cn 的流量。结束或取消后恢复代理并移除证书。请先完全退出微信（含托盘）。",
+    positiveText: "开始抓取",
+    negativeText: "取消",
+    onPositiveClick: async () => {
+      try {
+        await auth.startCapture();
+      } catch (error) {
+        message.error(errorText(error));
+      }
+    },
+  });
+}
+
+async function stopCapture(): Promise<void> {
+  try {
+    await auth.stopCapture();
+  } catch (error) {
+    message.error(errorText(error));
+  }
+}
+
+async function removeCa(): Promise<void> {
+  try {
+    const detail = await auth.removeCaptureCa();
+    message.success(detail);
+  } catch (error) {
+    message.error(errorText(error));
+  }
+}
+
 async function importLegacy(): Promise<void> {
   try {
     const result = await auth.importLegacy();
@@ -184,8 +218,55 @@ const recentRecords = computed(() =>
         <span class="muted">校验通过才写入安全存储。</span>
       </div>
 
-      <div v-if="capture" class="note warn mt-16">
-        <strong>{{ capture.feature }}已停用。</strong>
+      <div v-if="capture && !capture.blocked" class="mt-16">
+        <div class="plain-list">
+          <div class="plain-row">
+            <span>自动抓取</span>
+            <StatusPill
+              :tone="
+                auth.capturing
+                  ? 'warn'
+                  : auth.captureResult?.valid
+                    ? 'ok'
+                    : 'idle'
+              "
+              :text="
+                auth.capturing
+                  ? '进行中'
+                  : auth.captureResult
+                    ? auth.captureResult.valid
+                      ? '已完成'
+                      : '已结束'
+                    : '未开始'
+              "
+            />
+          </div>
+        </div>
+        <p class="note warn mt-12">
+          将临时把系统代理设为 127.0.0.1，并在当前用户证书库安装本地 CA。只解密
+          pass.qlit.edu.cn，其他流量直通；结束或取消后恢复设置并移除证书。
+        </p>
+        <p v-if="auth.captureDetail" class="muted mt-8">{{ auth.captureDetail }}</p>
+        <div class="row mt-12">
+          <n-button v-if="!auth.capturing" type="primary" @click="confirmStartCapture">
+            开始抓取
+          </n-button>
+          <n-button v-else type="warning" @click="stopCapture">停止</n-button>
+          <n-button
+            v-if="capture.ca_installed"
+            size="small"
+            quaternary
+            @click="removeCa"
+          >
+            清除抓取证书
+          </n-button>
+        </div>
+        <p class="muted mt-8" style="font-size: 12px">
+          开始前完全退出微信（含托盘），然后重新打开并在微服务中登录。
+        </p>
+      </div>
+      <div v-else-if="capture" class="note warn mt-16">
+        <strong>{{ capture.feature }}不可用。</strong>
         {{ capture.reason }}
         <ul class="alts" v-if="capture.alternatives.length">
           <li v-for="item in capture.alternatives" :key="item">{{ item }}</li>

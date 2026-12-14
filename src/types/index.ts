@@ -73,6 +73,14 @@ export interface BlockedFeatureStatus {
   blocked: boolean;
   reason: string;
   alternatives: string[];
+  ca_installed: boolean;
+}
+
+export interface CaptureResult {
+  captured: boolean;
+  valid: boolean;
+  detail: string;
+  persisted: boolean;
 }
 
 export interface BootstrapInfo {
@@ -91,6 +99,7 @@ export interface BootstrapInfo {
 
 export type TaskKind =
   | "fill"
+  | "capture"
   | "check-session"
   | "test-ai"
   | "list-models"

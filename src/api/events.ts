@@ -1,5 +1,6 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  CaptureResult,
   FillPreviewEvent,
   FillSummary,
   LogEvent,
@@ -13,6 +14,7 @@ export interface BackendEventHandlers {
   onFillPreview: (event: FillPreviewEvent) => void;
   onFillResult: (summary: FillSummary) => void;
   onUpdateProgress: (event: UpdateProgressEvent) => void;
+  onCaptureResult: (event: CaptureResult) => void;
 }
 
 /** 订阅后端事件，返回取消订阅函数。 */
@@ -30,6 +32,9 @@ export async function bindBackendEvents(
     ),
     await listen<UpdateProgressEvent>("qlit://update-progress", (event) =>
       handlers.onUpdateProgress(event.payload),
+    ),
+    await listen<CaptureResult>("qlit://capture-result", (event) =>
+      handlers.onCaptureResult(event.payload),
     ),
   ];
   return () => {

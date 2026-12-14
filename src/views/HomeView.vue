@@ -228,8 +228,8 @@ async function stopTask(): Promise<void> {
     </SectionBlock>
 
     <p class="note mt-16">
-      自动抓取已停用：旧版靠本地代理与根证书截取微信登录流量，本版只接受手动导入的本人
-      JSESSIONID，见<a href="#/login">账号</a>页。
+      未登录时可在<a href="#/login">账号</a>页自动抓取（Windows/macOS）或手动导入本人
+      JSESSIONID。
     </p>
   </div>
 </template>

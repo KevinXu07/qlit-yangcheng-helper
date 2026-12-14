@@ -4,6 +4,8 @@ import { defineStore } from "pinia";
 import { ipc } from "../api/ipc";
 import type {
   CampusSnapshot,
+  CaptureResult,
+  TaskEvent,
   MigrationReport,
   SessionCheckResult,
   SessionStatus,
@@ -103,6 +105,52 @@ export const useAuthStore = defineStore("auth", () => {
     await refreshStatus();
   }
 
+  const capturing = ref(false);
+  const captureTaskId = ref<string | null>(null);
+  const captureDetail = ref("");
+  const captureResult = ref<CaptureResult | null>(null);
+
+  async function startCapture(timeoutSecs = 300): Promise<void> {
+    const result = await ipc.startCapture(timeoutSecs);
+    captureTaskId.value = result.task_id;
+    capturing.value = true;
+    captureResult.value = null;
+    captureDetail.value = "代理已启动，等待微信登录…";
+  }
+
+  async function stopCapture(): Promise<void> {
+    if (captureTaskId.value) {
+      await ipc.cancelTask(captureTaskId.value);
+    }
+  }
+
+  function applyCaptureTask(event: TaskEvent): void {
+    if (event.kind !== "capture") return;
+    captureTaskId.value = event.task_id;
+    capturing.value = event.state === "running" || event.state === "cancelling";
+    if (event.detail) {
+      captureDetail.value = event.detail;
+    }
+  }
+
+  function applyCaptureResult(result: CaptureResult): void {
+    captureResult.value = result;
+    captureDetail.value = result.detail;
+    capturing.value = false;
+    if (result.valid) {
+      void refreshStatus()
+        .then(() => loadSnapshot().catch(() => undefined))
+        .catch(() => undefined);
+    }
+    void app.load().catch(() => undefined);
+  }
+
+  async function removeCaptureCa(): Promise<string> {
+    const detail = await ipc.removeCaptureCa();
+    await app.load().catch(() => undefined);
+    return detail;
+  }
+
   const migration = ref<MigrationReport | null>(null);
   function hydrateMigration(): void {
     migration.value = app.boot?.migration ?? null;
@@ -123,6 +171,15 @@ export const useAuthStore = defineStore("auth", () => {
     check,
     loadSnapshot,
     clear,
+    capturing,
+    captureTaskId,
+    captureDetail,
+    captureResult,
+    startCapture,
+    stopCapture,
+    applyCaptureTask,
+    applyCaptureResult,
+    removeCaptureCa,
     hydrateMigration,
   };
 });

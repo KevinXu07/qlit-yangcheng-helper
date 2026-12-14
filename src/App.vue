@@ -76,13 +76,19 @@ async function start(): Promise<void> {
     try {
       dispose = await bindBackendEvents({
         onLog: (event) => logs.add(event),
-        onTask: (event) => records.applyTask(event),
+        onTask: (event) => {
+      if (event.kind === "capture") {
+        auth.applyCaptureTask(event);
+      }
+      records.applyTask(event);
+    },
         onFillPreview: (event) => records.enqueuePreview(event),
         onFillResult: (summary) => {
           records.setSummary(summary);
           void auth.loadSnapshot().catch(() => undefined);
         },
         onUpdateProgress: (event) => app.setUpdateProgress(event),
+        onCaptureResult: (result) => auth.applyCaptureResult(result),
       });
     } catch {
       // 事件绑定失败只影响实时推送，历史数据仍可拉取；下次重试再尝试绑定。

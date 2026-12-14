@@ -8,6 +8,7 @@ import type {
   AppSettings,
   BootstrapInfo,
   CampusSnapshot,
+  CaptureResult,
   FillRequest,
   GeneratedContent,
   LogEvent,
@@ -48,6 +49,9 @@ export const ipc = {
   checkSession: () => invoke<SessionCheckResult>("check_session"),
   loadCampusSnapshot: () => invoke<CampusSnapshot>("load_campus_snapshot"),
   importLegacySession: () => invoke<SessionCheckResult>("import_legacy_session"),
+  startCapture: (timeoutSecs?: number) =>
+    invoke<StartFillResult>("start_capture", { timeout_secs: timeoutSecs }),
+  removeCaptureCa: () => invoke<string>("remove_capture_ca"),
 
   setAiKey: (key: string, remember: boolean) =>
     invoke<AiKeyStatus>("set_ai_key", { input: { key, remember } }),

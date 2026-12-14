@@ -141,6 +141,15 @@ function clearSession(): void {
   });
 }
 
+async function removeCaptureCa(): Promise<void> {
+  try {
+    const detail = await ipc.removeCaptureCa();
+    message.success(detail);
+  } catch (error) {
+    message.error(errorText(error));
+  }
+}
+
 async function clearAiKey(): Promise<void> {
   try {
     await ai.clearKey();
@@ -250,6 +259,22 @@ const aboutLinks = [
           <n-button size="tiny" :disabled="!ai.keyStatus.stored" @click="clearAiKey">
             清除
           </n-button>
+        </div>
+        <div class="plain-row">
+          <span>抓取证书</span>
+          <span class="row">
+            <span class="soft">{{
+              app.boot?.auth_capture.ca_installed ? "已安装" : "未安装"
+            }}</span>
+            <n-button
+              size="tiny"
+              quaternary
+              :disabled="!app.boot?.auth_capture.ca_installed"
+              @click="removeCaptureCa"
+            >
+              清除
+            </n-button>
+          </span>
         </div>
       </div>
       <p class="muted mt-12" style="font-size: 12px">
