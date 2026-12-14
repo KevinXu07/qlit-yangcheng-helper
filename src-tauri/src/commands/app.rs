@@ -23,7 +23,7 @@ pub fn bootstrap(app: tauri::AppHandle, state: State<'_, AppState>) -> Bootstrap
         session: state.auth.status(),
         ai_key: ai_key_status(&state),
         migration: state.migration.read().clone(),
-        auth_capture: capture_status(),
+        auth_capture: capture_status(&state.data_dir),
     }
 }
 

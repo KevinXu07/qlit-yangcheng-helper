@@ -205,6 +205,7 @@ fn prune_terminal_locked(inner: &mut HashMap<String, TaskEntry>, keep: usize) {
 fn kind_slug(kind: TaskKind) -> &'static str {
     match kind {
         TaskKind::Fill => "fill",
+        TaskKind::Capture => "capture",
         TaskKind::CheckSession => "check-session",
         TaskKind::TestAi => "test-ai",
         TaskKind::ListModels => "list-models",

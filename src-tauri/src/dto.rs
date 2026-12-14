@@ -230,6 +230,7 @@ pub struct FillRequest {
 #[serde(rename_all = "kebab-case")]
 pub enum TaskKind {
     Fill,
+    Capture,
     CheckSession,
     TestAi,
     ListModels,
@@ -362,9 +363,21 @@ pub struct AiKeyStatus {
 #[derive(Debug, Clone, Serialize)]
 pub struct BlockedFeatureStatus {
     pub feature: String,
+    /// true 表示该功能在当前平台不可用。
     pub blocked: bool,
     pub reason: String,
     pub alternatives: Vec<String>,
+    /// 本地抓取 CA 证书文件是否存在（证书可能仍在系统信任库中）。
+    pub ca_installed: bool,
+}
+
+/// 自动抓取结果（仅状态，不含凭据内容）。
+#[derive(Debug, Clone, Serialize)]
+pub struct CaptureResult {
+    pub captured: bool,
+    pub valid: bool,
+    pub detail: String,
+    pub persisted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]

@@ -1,10 +1,14 @@
 //! 登录与 session 命令。
 
-use tauri::State;
+use tauri::{AppHandle, State};
 
+use crate::auth::capture::{self, CaptureContext, DEFAULT_TIMEOUT_SECS};
 use crate::auth::capture_status as blocked_capture_status;
 use crate::campus;
-use crate::dto::{BlockedFeatureStatus, CampusSnapshot, SessionCheckResult, SessionStatus};
+use crate::dto::{
+    BlockedFeatureStatus, CampusSnapshot, SessionCheckResult, SessionStatus, StartFillResult,
+    TaskKind,
+};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::state::AppState;
 use crate::storage;
@@ -85,17 +89,59 @@ pub async fn import_legacy_session(state: State<'_, AppState>) -> AppResult<Sess
 }
 
 #[tauri::command]
-pub fn capture_status() -> BlockedFeatureStatus {
-    blocked_capture_status()
+pub fn capture_status(state: State<'_, AppState>) -> BlockedFeatureStatus {
+    blocked_capture_status(&state.data_dir)
 }
 
-/// 让前端可以显式查询“为什么不能自动抓取”。
+/// 查询自动抓取在当前平台是否可用，不可用时返回 BLOCKED 错误。
 #[tauri::command]
-pub fn auth_capture_blocked() -> AppResult<BlockedFeatureStatus> {
-    let status = blocked_capture_status();
+pub fn auth_capture_blocked(state: State<'_, AppState>) -> AppResult<BlockedFeatureStatus> {
+    let status = blocked_capture_status(&state.data_dir);
     if status.blocked {
         Err(AppError::blocked(&status.feature, status.reason.clone()))
     } else {
         Ok(status)
     }
+}
+
+/// 开始自动抓取：安装本地 CA、临时设置系统代理，捕获本人登录凭据后恢复设置。
+/// 调用前前端应向用户说明影响并取得确认。本命令只启动后台任务，立即返回 task_id。
+#[tauri::command(rename_all = "snake_case")]
+pub fn start_capture(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    timeout_secs: Option<u64>,
+) -> AppResult<StartFillResult> {
+    if !crate::auth::platform_capture::supported() {
+        return Err(AppError::blocked(
+            "自动抓取",
+            "当前平台暂不支持，请使用手动导入",
+        ));
+    }
+    let timeout = timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(30, 900);
+    let Some((task_id, token)) = state.tasks.try_spawn(TaskKind::Capture, 0) else {
+        return Err(AppError::new(
+            ErrorCode::TaskRunning,
+            "已有抓取任务正在运行，请先停止或等待完成",
+        ));
+    };
+    let ctx = CaptureContext {
+        vault: state.vault.clone(),
+        auth: state.auth.clone(),
+        tasks: state.tasks.clone(),
+        data_dir: state.data_dir.clone(),
+    };
+    let app_handle = app.clone();
+    let spawned_id = task_id.clone();
+    tauri::async_runtime::spawn(async move {
+        capture::run_capture(app_handle, spawned_id, token, timeout, ctx).await;
+    });
+    tracing::info!(target: "capture", "自动抓取任务已启动：{}（超时 {} 秒）", task_id, timeout);
+    Ok(StartFillResult { task_id, total: 0 })
+}
+
+/// 清除本地抓取 CA（系统信任库 + 本地文件）。
+#[tauri::command]
+pub fn remove_capture_ca(state: State<'_, AppState>) -> AppResult<String> {
+    capture::remove_capture_ca(&state.data_dir)
 }

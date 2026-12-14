@@ -55,6 +55,8 @@ pub fn run() {
 
             logging::init(app.handle().clone(), log_dir.clone());
 
+            crate::auth::platform_capture::recover_leftover(&data_dir);
+
             let storage = Storage::new(&data_dir);
             let migration = storage::scan_and_merge_legacy(&storage);
             let settings = storage.load_settings();
@@ -87,6 +89,8 @@ pub fn run() {
             commands::auth::import_legacy_session,
             commands::auth::capture_status,
             commands::auth::auth_capture_blocked,
+            commands::auth::start_capture,
+            commands::auth::remove_capture_ca,
             commands::ai::set_ai_key,
             commands::ai::clear_ai_key,
             commands::ai::ai_key_status_command,

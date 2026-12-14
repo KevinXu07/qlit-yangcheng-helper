@@ -1,0 +1,717 @@
+//! 自动抓取的平台集成：CA 信任安装/移除、系统代理与 WebView2 环境变量
+//! 的快照、应用与恢复。
+//!
+//! 只支持 Windows 与 macOS；Linux 返回明确错误（请手动导入）。
+//! 所有修改前都会把原值写入快照文件，结束/取消/异常时按快照恢复。
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{AppError, AppResult, ErrorCode};
+
+pub const CA_CN: &str = "QLIT Capture CA";
+/// CA 序列号（十六进制大写），用于 Windows 删除证书。
+pub const CA_SERIAL_HEX: &str = "7169746361707463";
+pub const CA_SERIAL: u64 = 0x7169_7463_6170_7463;
+
+const WIN_INET_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+const WIN_ENV_KEY: &str = r"HKCU\Environment";
+pub const WEBVIEW2_ENV_NAME: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegValue {
+    pub name: String,
+    pub kind: String,
+    pub data: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MacProxyInfo {
+    pub enabled: bool,
+    pub server: Option<String>,
+    pub port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MacSnapshot {
+    pub service: String,
+    pub web: Option<MacProxyInfo>,
+    pub secure: Option<MacProxyInfo>,
+}
+
+/// 一次抓取期间的平台设置快照（落盘用于崩溃恢复）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlatformSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_internet: Option<Vec<RegValue>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webview2_env: Option<RegValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macos: Option<MacSnapshot>,
+}
+
+pub fn supported() -> bool {
+    cfg!(target_os = "windows") || cfg!(target_os = "macos")
+}
+
+fn check_status(output: &std::process::Output, what: &str) -> AppResult<()> {
+    if output.status.success() {
+        return Ok(());
+    }
+    let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let detail = if detail.is_empty() {
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    } else {
+        detail
+    };
+    Err(AppError::new(
+        ErrorCode::Internal,
+        format!(
+            "{}失败（{}）：{}",
+            what,
+            output.status,
+            crate::error::preview(&detail, 200)
+        ),
+    ))
+}
+
+// ──────────────────────── Windows ────────────────────────
+
+#[cfg(target_os = "windows")]
+fn reg_query(key: &str, name: &str) -> Option<RegValue> {
+    let output = Command::new("reg")
+        .args(["query", key, "/v", name])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_reg_query_output(&text, name)
+}
+
+/// 解析 `reg query` 输出中的单个值：`    Name    REG_SZ    data...`
+pub fn parse_reg_query_output(text: &str, wanted: &str) -> Option<RegValue> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("HKEY") {
+            continue;
+        }
+        // 按空白块切分：Name / Type / Data（Data 可含空格）。
+        fn split_at_ws(s: &str) -> (&str, &str) {
+            match s.find(char::is_whitespace) {
+                Some(idx) => (&s[..idx], s[idx..].trim_start()),
+                None => (s, ""),
+            }
+        }
+        let (name, rest) = split_at_ws(line);
+        if !name.eq_ignore_ascii_case(wanted) {
+            continue;
+        }
+        let (kind, data) = split_at_ws(rest);
+        let kind = kind.to_string();
+        let data = data.to_string();
+        return Some(RegValue {
+            name: wanted.to_string(),
+            kind,
+            data: Some(data),
+        });
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn reg_set(key: &str, value: &RegValue) -> AppResult<()> {
+    match &value.data {
+        None => {
+            let output = Command::new("reg")
+                .args(["delete", key, "/v", &value.name, "/f"])
+                .output()
+                .map_err(AppError::from)?;
+            // 值原本就不存在时删除返回非 0，视为成功。
+            let _ = output;
+            Ok(())
+        }
+        Some(data) => {
+            let output = Command::new("reg")
+                .args([
+                    "add",
+                    key,
+                    "/v",
+                    &value.name,
+                    "/t",
+                    &value.kind,
+                    "/d",
+                    data,
+                    "/f",
+                ])
+                .output()
+                .map_err(AppError::from)?;
+            check_status(&output, &format!("写入注册表 {}", value.name))
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn set_user_env(name: &str, value: Option<&str>) -> AppResult<()> {
+    // 用 .NET API 写入用户环境变量并广播 WM_SETTINGCHANGE，确保新启动的微信能读到。
+    let script = match value {
+        Some(v) => format!(
+            "[Environment]::SetEnvironmentVariable('{}', '{}', 'User')",
+            name.replace('\'', "''"),
+            v.replace('\'', "''")
+        ),
+        None => format!(
+            "[Environment]::SetEnvironmentVariable('{}', $null, 'User')",
+            name.replace('\'', "''")
+        ),
+    };
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &script,
+        ])
+        .output()
+        .map_err(AppError::from)?;
+    check_status(&output, "设置用户环境变量")
+}
+
+/// 把 `--proxy-server=...` 从浏览器参数串中替换为指定代理，其余参数原样保留。
+pub fn merge_webview2_proxy_arg(existing: &str, proxy: &str) -> String {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut iter = existing.split_whitespace().peekable();
+    while let Some(token) = iter.next() {
+        if token.starts_with("--proxy-server=") {
+            continue;
+        }
+        if token == "--proxy-server" {
+            let _ = iter.next();
+            continue;
+        }
+        tokens.push(token.to_string());
+    }
+    tokens.push(format!("--proxy-server={}", proxy));
+    tokens.join(" ")
+}
+
+#[cfg(target_os = "windows")]
+pub fn windows_snapshot() -> PlatformSnapshot {
+    let internet_names = ["ProxyEnable", "ProxyServer", "AutoConfigURL"];
+    let internet: Vec<RegValue> = internet_names
+        .iter()
+        .map(|name| {
+            reg_query(WIN_INET_KEY, name).unwrap_or(RegValue {
+                name: name.to_string(),
+                kind: if *name == "ProxyEnable" {
+                    "REG_DWORD".into()
+                } else {
+                    "REG_SZ".into()
+                },
+                data: None,
+            })
+        })
+        .collect();
+    PlatformSnapshot {
+        windows_internet: Some(internet),
+        webview2_env: Some(
+            reg_query(WIN_ENV_KEY, WEBVIEW2_ENV_NAME).unwrap_or(RegValue {
+                name: WEBVIEW2_ENV_NAME.into(),
+                kind: "REG_SZ".into(),
+                data: None,
+            }),
+        ),
+        macos: None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn windows_apply(snapshot: &PlatformSnapshot, port: u16) -> AppResult<()> {
+    reg_set(
+        WIN_INET_KEY,
+        &RegValue {
+            name: "ProxyEnable".into(),
+            kind: "REG_DWORD".into(),
+            data: Some("0x1".into()),
+        },
+    )?;
+    reg_set(
+        WIN_INET_KEY,
+        &RegValue {
+            name: "ProxyServer".into(),
+            kind: "REG_SZ".into(),
+            data: Some(format!("127.0.0.1:{}", port)),
+        },
+    )?;
+    let existing = snapshot
+        .webview2_env
+        .as_ref()
+        .and_then(|v| v.data.clone())
+        .unwrap_or_default();
+    let merged = merge_webview2_proxy_arg(&existing, &format!("http://127.0.0.1:{}", port));
+    set_user_env(WEBVIEW2_ENV_NAME, Some(&merged))?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn windows_restore(snapshot: &PlatformSnapshot) -> AppResult<()> {
+    if let Some(values) = &snapshot.windows_internet {
+        for value in values {
+            reg_set(WIN_INET_KEY, value)?;
+        }
+    }
+    if let Some(env) = &snapshot.webview2_env {
+        set_user_env(WEBVIEW2_ENV_NAME, env.data.as_deref())?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn install_ca(pem_path: &Path) -> AppResult<()> {
+    let output = Command::new("certutil")
+        .args(["-addstore", "-f", "Root", &pem_path.display().to_string()])
+        .output()
+        .map_err(AppError::from)?;
+    check_status(&output, "安装抓取证书到当前用户根证书存储")
+}
+
+#[cfg(target_os = "windows")]
+pub fn remove_ca() -> AppResult<()> {
+    // 先按序列号删，失败再按名称删；都失败也视为已清理（best effort，调用方记日志）。
+    for key in [CA_SERIAL_HEX, CA_CN] {
+        let output = Command::new("certutil")
+            .args(["-delstore", "Root", key])
+            .output()
+            .map_err(AppError::from)?;
+        if output.status.success() {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+// ──────────────────────── macOS ────────────────────────
+
+/// 解析 `networksetup -getwebproxy` 输出。
+pub fn parse_mac_proxy_output(text: &str) -> MacProxyInfo {
+    let mut info = MacProxyInfo::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "Enabled" => info.enabled = value.eq_ignore_ascii_case("yes"),
+            "Server" => {
+                if !value.is_empty() {
+                    info.server = Some(value.to_string());
+                }
+            }
+            "Port" => info.port = value.parse::<u16>().ok(),
+            _ => {}
+        }
+    }
+    info
+}
+
+/// 解析 `networksetup -listnetworkserviceorder` 输出：(服务名, 设备名)。
+pub fn parse_mac_service_order(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut name: Option<String> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('(') && line.contains(')') && !line.contains("Hardware Port") {
+            let inner = line.trim_start_matches('(');
+            if let Some((_, rest)) = inner.split_once(')') {
+                name = Some(rest.trim().trim_start_matches('*').trim().to_string());
+                continue;
+            }
+        }
+        if line.contains("Hardware Port:") {
+            if let Some(device) = line
+                .split("Device:")
+                .nth(1)
+                .map(|s| s.trim().trim_end_matches(')').trim().to_string())
+            {
+                if let Some(service) = name.take() {
+                    out.push((service, device));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 解析 `route -n get default` 输出中的 `interface: en0`。
+pub fn parse_default_interface(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("interface:") {
+            let value = rest.trim().to_string();
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn networksetup(args: &[&str]) -> AppResult<String> {
+    let output = Command::new("networksetup")
+        .args(args)
+        .output()
+        .map_err(AppError::from)?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    // 系统代理修改通常需要管理员权限：回退到带系统授权弹窗的 osascript 执行。
+    let shell_cmd = std::iter::once("networksetup")
+        .chain(args.iter().copied())
+        .map(|arg| shell_quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let osa = format!(
+        "do shell script \"{}\" with administrator privileges",
+        shell_cmd.replace('\\', "\\\\").replace('"', "\\\"")
+    );
+    let output2 = Command::new("osascript")
+        .args(["-e", &osa])
+        .output()
+        .map_err(AppError::from)?;
+    if output2.status.success() {
+        return Ok(String::from_utf8_lossy(&output2.stdout).into_owned());
+    }
+    let detail = String::from_utf8_lossy(&output2.stderr).trim().to_string();
+    Err(AppError::new(
+        ErrorCode::Internal,
+        format!(
+            "networksetup {} 失败：{}",
+            args.first().unwrap_or(&""),
+            crate::error::preview(&detail, 200)
+        ),
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn shell_quote(arg: &str) -> String {
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
+#[cfg(target_os = "macos")]
+fn mac_active_service() -> AppResult<String> {
+    let order_text = networksetup(&["-listnetworkserviceorder"])?;
+    let services = parse_mac_service_order(&order_text);
+    if let Ok(route) = Command::new("route")
+        .args(["-n", "get", "default"])
+        .output()
+    {
+        if let Some(iface) = parse_default_interface(&String::from_utf8_lossy(&route.stdout)) {
+            if let Some((name, _)) = services.iter().find(|(_, device)| device == &iface) {
+                return Ok(name.clone());
+            }
+        }
+    }
+    services
+        .into_iter()
+        .next()
+        .map(|(name, _)| name)
+        .ok_or_else(|| AppError::new(ErrorCode::Internal, "未找到可用的网络服务"))
+}
+
+#[cfg(target_os = "macos")]
+fn mac_proxy_info(service: &str, secure: bool) -> AppResult<MacProxyInfo> {
+    let flag = if secure {
+        "-getsecurewebproxy"
+    } else {
+        "-getwebproxy"
+    };
+    Ok(parse_mac_proxy_output(&networksetup(&[flag, service])?))
+}
+
+#[cfg(target_os = "macos")]
+pub fn macos_snapshot() -> AppResult<PlatformSnapshot> {
+    let service = mac_active_service()?;
+    Ok(PlatformSnapshot {
+        windows_internet: None,
+        webview2_env: None,
+        macos: Some(MacSnapshot {
+            web: Some(mac_proxy_info(&service, false)?),
+            secure: Some(mac_proxy_info(&service, true)?),
+            service,
+        }),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn mac_restore_one(service: &str, secure: bool, orig: &MacProxyInfo) -> AppResult<()> {
+    let set_cmd = if secure {
+        "-setsecurewebproxy"
+    } else {
+        "-setwebproxy"
+    };
+    let state_cmd = if secure {
+        "-setsecurewebproxystate"
+    } else {
+        "-setwebproxystate"
+    };
+    match (&orig.server, orig.port) {
+        (Some(server), Some(port)) if orig.enabled => {
+            networksetup(&[set_cmd, service, server, &port.to_string()])?;
+            let _ = networksetup(&[state_cmd, service, "on"]);
+        }
+        _ => {
+            let _ = networksetup(&[state_cmd, service, "off"]);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn macos_apply(_snapshot: &PlatformSnapshot, port: u16) -> AppResult<()> {
+    let service = mac_active_service()?;
+    networksetup(&["-setwebproxy", &service, "127.0.0.1", &port.to_string()])?;
+    networksetup(&[
+        "-setsecurewebproxy",
+        &service,
+        "127.0.0.1",
+        &port.to_string(),
+    ])?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn macos_restore(snapshot: &PlatformSnapshot) -> AppResult<()> {
+    if let Some(mac) = &snapshot.macos {
+        if let Some(web) = &mac.web {
+            mac_restore_one(&mac.service, false, web)?;
+        }
+        if let Some(secure) = &mac.secure {
+            mac_restore_one(&mac.service, true, secure)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn login_keychain() -> AppResult<String> {
+    let output = Command::new("security")
+        .args(["default-keychain", "-d", "user"])
+        .output()
+        .map_err(AppError::from)?;
+    check_status(&output, "读取默认钥匙串")?;
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(target_os = "macos")]
+pub fn install_ca(pem_path: &Path) -> AppResult<()> {
+    let keychain = login_keychain()?;
+    let output = Command::new("security")
+        .args([
+            "add-trusted-cert",
+            "-d",
+            "-r",
+            "trustRoot",
+            "-k",
+            &keychain,
+            &pem_path.display().to_string(),
+        ])
+        .output()
+        .map_err(AppError::from)?;
+    check_status(&output, "安装抓取证书到登录钥匙串")
+}
+
+#[cfg(target_os = "macos")]
+pub fn remove_ca() -> AppResult<()> {
+    let keychain = login_keychain()?;
+    let _ = Command::new("security")
+        .args(["delete-certificate", "-c", CA_CN, &keychain])
+        .output()
+        .map_err(AppError::from)?;
+    Ok(())
+}
+
+// ──────────────────────── 通用分发 ────────────────────────
+
+/// 平台快照（当前平台）。
+pub fn snapshot() -> AppResult<PlatformSnapshot> {
+    #[cfg(target_os = "windows")]
+    {
+        Ok(windows_snapshot())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_snapshot()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        Err(AppError::blocked(
+            "自动抓取",
+            "当前平台暂不支持，请使用手动导入",
+        ))
+    }
+}
+
+/// 应用代理设置（端口为已绑定的本地代理端口）。
+pub fn apply_proxy(snapshot: &PlatformSnapshot, port: u16) -> AppResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_apply(snapshot, port)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_apply(snapshot, port)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (snapshot, port);
+        Err(AppError::blocked("自动抓取", "当前平台暂不支持"))
+    }
+}
+
+/// 按快照恢复（不依赖当前平台判断之外的状态）。
+pub fn restore(snapshot: &PlatformSnapshot) -> AppResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_restore(snapshot)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_restore(snapshot)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = snapshot;
+        Ok(())
+    }
+}
+
+/// 安装 CA 到当前用户信任库。pem_path 为 PEM 编码的 CA 证书。
+pub fn install_capture_ca(pem_path: &Path) -> AppResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        install_ca(pem_path)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        install_ca(pem_path)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = pem_path;
+        Err(AppError::blocked("自动抓取", "当前平台暂不支持"))
+    }
+}
+
+/// 从当前用户信任库移除抓取 CA（best effort）。
+pub fn remove_capture_ca() -> AppResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        remove_ca()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        remove_ca()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        Ok(())
+    }
+}
+
+// ──────────────────────── 快照文件（崩溃恢复） ────────────────────────
+
+pub fn state_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("capture-state.json")
+}
+
+pub fn save_state(data_dir: &Path, snapshot: &PlatformSnapshot) -> AppResult<()> {
+    std::fs::create_dir_all(data_dir)?;
+    let body = serde_json::to_string_pretty(snapshot)?;
+    let tmp = state_path(data_dir).with_extension("json.tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, state_path(data_dir))?;
+    Ok(())
+}
+
+pub fn load_state(data_dir: &Path) -> Option<PlatformSnapshot> {
+    let raw = std::fs::read_to_string(state_path(data_dir)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn clear_state(data_dir: &Path) {
+    let _ = std::fs::remove_file(state_path(data_dir));
+}
+
+/// 启动时若发现上次抓取异常退出留下的快照，尝试恢复并清除。
+pub fn recover_leftover(data_dir: &Path) {
+    let Some(snapshot) = load_state(data_dir) else {
+        return;
+    };
+    match restore(&snapshot) {
+        Ok(()) => tracing::warn!(target: "capture", "已恢复上次异常退出留下的代理设置"),
+        Err(err) => tracing::warn!(target: "capture", "恢复上次代理设置失败：{}", err.message),
+    }
+    let _ = remove_capture_ca();
+    clear_state(data_dir);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_reg_query_sz_and_dword() {
+        let text = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    127.0.0.1:10808\r\n";
+        let enable = parse_reg_query_output(text, "ProxyEnable").unwrap();
+        assert_eq!(enable.kind, "REG_DWORD");
+        assert_eq!(enable.data.as_deref(), Some("0x1"));
+        let server = parse_reg_query_output(text, "ProxyServer").unwrap();
+        assert_eq!(server.data.as_deref(), Some("127.0.0.1:10808"));
+    }
+
+    #[test]
+    fn webview2_merge_replaces_proxy_arg() {
+        assert_eq!(
+            merge_webview2_proxy_arg(
+                "--no-sandbox --proxy-server=http://127.0.0.1:9999",
+                "http://127.0.0.1:18888"
+            ),
+            "--no-sandbox --proxy-server=http://127.0.0.1:18888"
+        );
+        assert_eq!(
+            merge_webview2_proxy_arg("", "http://127.0.0.1:18888"),
+            "--proxy-server=http://127.0.0.1:18888"
+        );
+    }
+
+    #[test]
+    fn parses_mac_proxy_output() {
+        let info = parse_mac_proxy_output(
+            "Enabled: Yes\nServer: proxy.local\nPort: 8080\nAuthenticated Proxy Enabled: 0\n",
+        );
+        assert!(info.enabled);
+        assert_eq!(info.server.as_deref(), Some("proxy.local"));
+        assert_eq!(info.port, Some(8080));
+
+        let off = parse_mac_proxy_output("Enabled: No\nServer: \nPort: 0\n");
+        assert!(!off.enabled);
+        assert_eq!(off.port, Some(0));
+    }
+
+    #[test]
+    fn parses_mac_service_order_and_interface() {
+        let text = "(1) Wi-Fi\n(Hardware Port: Wi-Fi, Device: en0)\n\n(2) Thunderbolt Bridge\n(Hardware Port: Thunderbolt Bridge, Device: bridge0)\n";
+        let services = parse_mac_service_order(text);
+        assert_eq!(services.len(), 2);
+        assert_eq!(services[0], ("Wi-Fi".to_string(), "en0".to_string()));
+        assert_eq!(
+            parse_default_interface("   interface: en0\n"),
+            Some("en0".to_string())
+        );
+    }
+}
