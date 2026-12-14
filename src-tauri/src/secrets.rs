@@ -213,10 +213,17 @@ impl SecretVault {
     }
 
     fn clear(&self, slot: &parking_lot::RwLock<Option<String>>, key: &str) -> Result<(), AppError> {
-        *slot.write() = None;
+        // 先删安全存储再清内存：删除失败不能留下“内存已清、重启复活”的不一致状态。
+        // 安全存储整体不可用（SecretUnavailable）时内存清除即视为成功。
         match self.store.delete(key) {
-            Ok(()) => Ok(()),
-            Err(err) if err.code == crate::error::ErrorCode::SecretUnavailable => Ok(()),
+            Ok(()) => {
+                *slot.write() = None;
+                Ok(())
+            }
+            Err(err) if err.code == crate::error::ErrorCode::SecretUnavailable => {
+                *slot.write() = None;
+                Ok(())
+            }
             Err(err) => Err(err),
         }
     }
@@ -253,7 +260,13 @@ impl SecretVault {
 
     /// 仅保存在内存：先删除可能存在的持久化 Key，避免旧值残留。
     pub fn set_ai_key_memory_only(&self, value: &str) {
-        let _ = self.store.delete(KEY_AI_KEY);
+        if let Err(err) = self.store.delete(KEY_AI_KEY) {
+            tracing::warn!(
+                target: "secrets",
+                "删除旧 AI Key 持久化副本失败，下次启动可能仍可见：{}",
+                err.message
+            );
+        }
         *self.ai.write() = Some(value.trim().to_string());
         self.ai_persisted
             .store(false, std::sync::atomic::Ordering::Relaxed);

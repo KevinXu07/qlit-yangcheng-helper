@@ -11,7 +11,7 @@ use regex::Regex;
 use reqwest::Client;
 use std::sync::OnceLock;
 
-use crate::error::{AppError, AppResult, ErrorCode};
+use crate::error::{read_body_limited, AppError, AppResult, ErrorCode};
 
 pub const PROBE_URL: &str = "https://pass.qlit.edu.cn/student/mobile/sso_pt_yangchengjy/index.jsp";
 
@@ -136,7 +136,13 @@ pub async fn check_session(jsessionid: &str) -> AppResult<(bool, String)> {
         .unwrap_or("")
         .to_string();
     let final_url = response.url().to_string();
-    let body = response.text().await?;
+    let body = read_body_limited(
+        response,
+        5 * 1024 * 1024,
+        ErrorCode::CampusProtocol,
+        "SSO 探活页面",
+    )
+    .await?;
 
     Ok(classify_session_response(
         status, &location, &final_url, &body,

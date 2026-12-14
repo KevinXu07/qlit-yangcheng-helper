@@ -56,6 +56,15 @@ fn api_key_re() -> &'static Regex {
     RE.get_or_init(|| regex(r"\b(?:sk-|AIza|gsk_)[A-Za-z0-9_\-]{16,}\b"))
 }
 
+fn kv_secret_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        regex(
+            r"(?i)\b(api[_-]?key|access[_-]?token|password|passwd|secret|token|authorization)\s*[:=]\s*[^\s,;]+",
+        )
+    })
+}
+
 fn bearer_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| regex(r"(?i)(Bearer\s+)[A-Za-z0-9._\-]{16,}"))
@@ -67,7 +76,8 @@ pub fn redact(text: &str) -> String {
     let out = cookie_re().replace_all(&out, "$1[REDACTED]").to_string();
     let out = jwt_re().replace_all(&out, "[REDACTED-JWT]").to_string();
     let out = api_key_re().replace_all(&out, "[REDACTED-KEY]").to_string();
-    bearer_re().replace_all(&out, "$1[REDACTED]").to_string()
+    let out = bearer_re().replace_all(&out, "$1[REDACTED]").to_string();
+    kv_secret_re().replace_all(&out, "[REDACTED]").to_string()
 }
 
 // ──────────────────────── 日志中枢 ────────────────────────
@@ -326,6 +336,15 @@ mod tests {
     fn redacts_bearer_tokens() {
         let out = redact("Access Bearer abcdefghijklmnopqrstuvwxyz0123456789");
         assert!(out.contains("Bearer [REDACTED]"));
+    }
+
+    #[test]
+    fn redacts_kv_secrets() {
+        let out = redact("api_key=sk-plain-value-1234567890 password: hunter2 token=abc.def.ghi");
+        assert!(!out.contains("plain-value"));
+        assert!(!out.contains("hunter2"));
+        assert!(!out.contains("abc.def.ghi"));
+        assert!(out.contains("[REDACTED]"));
     }
 
     #[test]

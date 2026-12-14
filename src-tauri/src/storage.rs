@@ -39,7 +39,19 @@ impl Storage {
         let Ok(raw) = fs::read_to_string(&self.settings_path) else {
             return AppSettings::default();
         };
-        let mut settings: AppSettings = serde_json::from_str(&raw).unwrap_or_default();
+        let parsed: Result<AppSettings, _> = serde_json::from_str(&raw);
+        let mut settings: AppSettings = match parsed {
+            Ok(value) => value,
+            Err(err) => {
+                // 损坏时先备份原文件再回退默认，避免静默丢弃用户设置。
+                tracing::warn!(target: "storage", "settings.json 解析失败，已备份并回退默认：{}", err);
+                let backup = self.settings_path.with_extension("json.bak");
+                if !backup.exists() {
+                    let _ = fs::copy(&self.settings_path, &backup);
+                }
+                AppSettings::default()
+            }
+        };
         settings.prompt_template = sanitize_prompt_template(&settings.prompt_template);
         settings
     }
@@ -132,6 +144,12 @@ pub fn scan_and_merge_legacy(storage: &Storage) -> MigrationReport {
         }
     }
 
+    // 只在新版设置尚不存在时合并一次：否则每次启动都会把用户已改的新设置
+    // 被旧版值覆盖回去。
+    if storage.settings_path().exists() {
+        report.notes.push("已存在新版设置，跳过旧版设置合并".into());
+        return report;
+    }
     let current = storage.load_settings();
     let mut merged = current.clone();
     merge_legacy_settings(&mut merged, &map, &mut report);

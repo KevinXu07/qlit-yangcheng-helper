@@ -158,6 +158,10 @@ pub async fn preview_draft(
         zjfs_min: settings.zjfs_min,
         zjfs_max: settings.zjfs_max,
     };
+    // 有 Key 但配置不完整时明确报错，而不是悄悄退回原始素材；无 Key 才用原始素材模式。
+    if !key.is_empty() {
+        ai.validate()?;
+    }
     let token = CancellationToken::new();
     let draft = generate_draft(
         if ai.enabled() { Some(&ai) } else { None },

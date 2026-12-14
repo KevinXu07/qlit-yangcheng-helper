@@ -218,3 +218,9 @@ for (const [name, data] of Object.entries(files)) {
   writeFileSync(join(outDir, name), data);
   console.log(`icons/${name} (${data.length} bytes)`);
 }
+
+// 前端侧边栏 logo 使用同一份 256px 图标。
+const assetsDir = join(root, "src", "assets");
+mkdirSync(assetsDir, { recursive: true });
+writeFileSync(join(assetsDir, "app-icon.png"), files["128x128@2x.png"]);
+console.log("src/assets/app-icon.png (synced)");

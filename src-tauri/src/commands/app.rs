@@ -58,6 +58,23 @@ fn validate_settings(settings: &AppSettings) -> AppResult<()> {
             "总结反思最小字数不能大于最大字数",
         ));
     }
+    if [
+        settings.xwjl_min,
+        settings.xwjl_max,
+        settings.zjfs_min,
+        settings.zjfs_max,
+    ]
+    .iter()
+    .any(|value| *value > 5000)
+    {
+        return Err(AppError::validation("xwjl_max", "字数限制最多 5000 字"));
+    }
+    if settings.prompt_template.chars().count() > 20_000 {
+        return Err(AppError::validation(
+            "prompt_template",
+            "提示词过长（最多 20000 字）",
+        ));
+    }
     if !(0.0..=60.0).contains(&settings.interval) {
         return Err(AppError::validation("interval", "提交间隔应在 0-60 秒之间"));
     }

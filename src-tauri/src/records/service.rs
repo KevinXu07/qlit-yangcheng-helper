@@ -85,13 +85,32 @@ async fn execute(
     // 参数级校验在命令层已经做过一次；这里再校验以免被内部调用绕过。
     crate::records::plan::validate_options(options)?;
 
+    // 有 Key 就说明意图使用 AI：配置不完整时在校园请求前快速失败，避免逐日重复配置错误。
+    let key = if options.ai_key.trim().is_empty() {
+        ctx.vault.ai_key().unwrap_or_default()
+    } else {
+        options.ai_key.trim().to_string()
+    };
+    let ai = AiConfig::from_settings(&ctx.settings, &key);
+    if !key.is_empty() {
+        ai.validate()?;
+    }
+    let ai_enabled = ai.enabled();
+
     let session = ctx.auth.session()?;
     let snapshot_future = campus::load_snapshot(&session);
-    let (client, snapshot) = tokio::select! {
+    let snapshot_result = tokio::select! {
         _ = token.cancelled() => {
             return Ok(FillSummary { ok: 0, fail: 0, skip: 0, total: 0, cancelled: true, days: vec![] });
         }
-        result = snapshot_future => result?,
+        result = snapshot_future => result,
+    };
+    let (client, snapshot) = match snapshot_result {
+        Ok(pair) => pair,
+        Err(err) => {
+            ctx.auth.clear_if_expired(&err);
+            return Err(err);
+        }
     };
     tracing::info!(
         target: "fill",
@@ -118,13 +137,6 @@ async fn execute(
     }
     tracing::info!(target: "fill", "待处理 {} 天", total);
 
-    let key = if options.ai_key.trim().is_empty() {
-        ctx.vault.ai_key().unwrap_or_default()
-    } else {
-        options.ai_key.trim().to_string()
-    };
-    let ai = AiConfig::from_settings(&ctx.settings, &key);
-    let ai_enabled = ai.enabled();
     if !ai_enabled {
         tracing::info!(
             target: "fill",
@@ -150,7 +162,6 @@ async fn execute(
         cancelled: false,
         days: vec![],
     };
-    let mut seq: u64 = 0;
 
     'days: for (index, day) in plan.iter().enumerate() {
         if token.is_cancelled() {
@@ -208,13 +219,12 @@ async fn execute(
         let mut zjfs = draft.zjfs.clone();
 
         if options.confirm_each {
-            seq += 1;
-            let rx = ctx.gate.register(seq);
+            let (registered_seq, rx) = ctx.gate.register();
             let _ = app.emit(
                 "qlit://fill-preview",
                 FillPreviewEvent {
                     task_id: task_id.to_string(),
-                    seq,
+                    seq: registered_seq,
                     rq: day.rq.clone(),
                     category: day.category.clone(),
                     xwjl: xwjl.clone(),
@@ -252,14 +262,27 @@ async fn execute(
                     continue;
                 }
                 Some(decision) => {
-                    if let Some(edited) = decision.xwjl {
-                        if !edited.trim().is_empty() {
-                            xwjl = edited.trim().to_string();
+                    // 显式编辑的字段为空则放弃本条，绝不悄悄回退到未编辑文本提交。
+                    match (
+                        apply_edited_field(&xwjl, decision.xwjl.as_deref()),
+                        apply_edited_field(&zjfs, decision.zjfs.as_deref()),
+                    ) {
+                        (Some(next_xwjl), Some(next_zjfs)) => {
+                            xwjl = next_xwjl;
+                            zjfs = next_zjfs;
                         }
-                    }
-                    if let Some(edited) = decision.zjfs {
-                        if !edited.trim().is_empty() {
-                            zjfs = edited.trim().to_string();
+                        _ => {
+                            tracing::warn!(target: "fill", "{} 编辑后内容为空，已跳过", day.rq);
+                            summary.skip += 1;
+                            summary.days.push(FillDayResult {
+                                rq: day.rq.clone(),
+                                category: day.category.clone(),
+                                status: "skip".into(),
+                                action: "none".into(),
+                                message: "编辑后行为记录或总结反思为空，已跳过".into(),
+                            });
+                            emit_progress(app, &ctx.tasks, task_id, (index + 1) as u32, total);
+                            continue;
                         }
                     }
                 }
@@ -381,6 +404,11 @@ async fn execute(
             Some(Err(err)) => {
                 tracing::warn!(target: "fill", "{} ✗ 提交异常：{}", day.rq, err.message);
                 summary.fail += 1;
+                let expired = err.code == ErrorCode::AuthExpired;
+                if expired {
+                    // session 已失效：清除凭据并停止整个任务，避免后续日期继续消耗 AI 生成。
+                    ctx.auth.clear_if_expired(&err);
+                }
                 summary.days.push(FillDayResult {
                     rq: day.rq.clone(),
                     category: day.category.clone(),
@@ -388,6 +416,11 @@ async fn execute(
                     action: action.into(),
                     message: err.message,
                 });
+                if expired {
+                    emit_progress(app, &ctx.tasks, task_id, (index + 1) as u32, total);
+                    tracing::warn!(target: "fill", "登录已过期，填写任务停止");
+                    break 'days;
+                }
             }
             None => {
                 summary.fail += 1;
@@ -426,4 +459,34 @@ async fn execute(
 
 fn attempt_allowed(attempt: u32, retry: u32) -> bool {
     attempt < retry
+}
+
+/// 应用预览编辑：未提供（None）保持原文；提供了但 trim 为空返回 None（调用方应跳过本条）。
+fn apply_edited_field(original: &str, edited: Option<&str>) -> Option<String> {
+    match edited {
+        None => Some(original.to_string()),
+        Some(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_edited_field;
+
+    #[test]
+    fn preview_edit_rules() {
+        assert_eq!(apply_edited_field("原文", None).as_deref(), Some("原文"));
+        assert_eq!(
+            apply_edited_field("原文", Some("  改后  ")).as_deref(),
+            Some("改后")
+        );
+        assert_eq!(apply_edited_field("原文", Some("   ")), None);
+    }
 }

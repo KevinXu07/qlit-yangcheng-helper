@@ -73,10 +73,23 @@ impl AuthService {
         })
     }
 
-    /// 校验当前保存的 session。
+    /// 校验当前保存的 session。明确判定过期（重定向登录/401/403/call 110/无 JWT）
+    /// 时清除已存凭据，避免界面长期显示“已登录”假象；无法验证（5xx 等）不清除。
     pub async fn check(&self) -> AppResult<(bool, String)> {
         let session = self.session()?;
-        check_session(&session).await
+        let (valid, detail) = check_session(&session).await?;
+        if !valid && should_clear_expired(&detail) {
+            let _ = self.vault.clear_campus_session();
+            tracing::info!(target: "auth", "session 已明确过期，已清除：{}", detail);
+        }
+        Ok((valid, detail))
+    }
+
+    /// 鉴权链失败为 AUTH_EXPIRED 时清除已存 session（供命令层调用）。
+    pub fn clear_if_expired(&self, err: &AppError) {
+        if err.code == ErrorCode::AuthExpired {
+            let _ = self.vault.clear_campus_session();
+        }
     }
 
     pub fn clear(&self) -> AppResult<()> {
@@ -87,6 +100,11 @@ impl AuthService {
     pub fn adopt_verified_session(&self, session: &str) -> bool {
         self.vault.set_campus_session(session)
     }
+}
+
+/// 探活结果是否为“明确过期”（detail 以 已过期 开头）。5xx 的“无法验证”不算。
+pub fn should_clear_expired(detail: &str) -> bool {
+    detail.starts_with("已过期")
 }
 
 #[cfg(test)]
@@ -123,6 +141,14 @@ mod tests {
         let masked = status.masked.unwrap();
         assert!(!masked.contains("0123456789"));
         assert_eq!(auth.session().unwrap(), "ABCDEF0123456789.tomcat1");
+    }
+
+    #[test]
+    fn definite_expiry_clears_but_unverifiable_does_not() {
+        assert!(should_clear_expired("已过期（HTTP 401）"));
+        assert!(should_clear_expired("已过期（SSO 未返回 Authorization）"));
+        assert!(!should_clear_expired("无法验证（HTTP 500）"));
+        assert!(!should_clear_expired("有效"));
     }
 
     #[test]

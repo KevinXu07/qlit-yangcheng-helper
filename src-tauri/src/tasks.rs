@@ -16,6 +16,7 @@ use crate::dto::{TaskEvent, TaskKind, TaskState};
 static NEXT_TASK_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub struct TaskEntry {
+    pub seq: u64,
     pub id: String,
     pub kind: TaskKind,
     pub state: TaskState,
@@ -55,6 +56,7 @@ impl TaskRegistry {
         let id = format!("{}-{}", kind_slug(kind), seq);
         let token = CancellationToken::new();
         let entry = TaskEntry {
+            seq,
             id: id.clone(),
             kind,
             state: TaskState::Running,
@@ -76,12 +78,15 @@ impl TaskRegistry {
         if busy {
             return None;
         }
+        // 保留最近 20 条已终结任务，其余在创建新任务时清理。
+        prune_terminal_locked(&mut inner, 20);
         let seq = NEXT_TASK_SEQ.fetch_add(1, Ordering::Relaxed);
         let id = format!("{}-{}", kind_slug(kind), seq);
         let token = CancellationToken::new();
         inner.insert(
             id.clone(),
             TaskEntry {
+                seq,
                 id: id.clone(),
                 kind,
                 state: TaskState::Running,
@@ -142,10 +147,13 @@ impl TaskRegistry {
         })
     }
 
+    /// 按创建顺序（seq 升序）列出任务。
     pub fn list(&self) -> Vec<TaskEvent> {
-        self.inner
-            .lock()
-            .values()
+        let inner = self.inner.lock();
+        let mut entries: Vec<&TaskEntry> = inner.values().collect();
+        entries.sort_by_key(|entry| entry.seq);
+        entries
+            .into_iter()
             .map(|entry| TaskEvent {
                 task_id: entry.id.clone(),
                 kind: entry.kind,
@@ -157,11 +165,17 @@ impl TaskRegistry {
             .collect()
     }
 
-    /// 清理已终结的任务记录，避免无限增长。
-    pub fn gc(&self) {
+    /// 任务是否仍在运行（供预览回执校验）。
+    pub fn is_running(&self, task_id: &str) -> bool {
         self.inner
             .lock()
-            .retain(|_, entry| matches!(entry.state, TaskState::Running | TaskState::Cancelling));
+            .get(task_id)
+            .is_some_and(|entry| matches!(entry.state, TaskState::Running | TaskState::Cancelling))
+    }
+
+    /// 清理已终结任务，仅保留最近 `keep` 条，避免注册表无限增长。
+    pub fn gc(&self, keep: usize) {
+        prune_terminal_locked(&mut self.inner.lock(), keep);
     }
 
     /// 发射任务事件到前端。失败只意味着窗口已关闭，不影响任务。
@@ -169,6 +183,22 @@ impl TaskRegistry {
         if let Some(event) = self.snapshot(task_id) {
             let _ = app.emit("qlit://task", event);
         }
+    }
+}
+
+fn prune_terminal_locked(inner: &mut HashMap<String, TaskEntry>, keep: usize) {
+    let mut terminal: Vec<(u64, String)> = inner
+        .values()
+        .filter(|entry| !matches!(entry.state, TaskState::Running | TaskState::Cancelling))
+        .map(|entry| (entry.seq, entry.id.clone()))
+        .collect();
+    if terminal.len() <= keep {
+        return;
+    }
+    terminal.sort_by_key(|(seq, _)| *seq);
+    let drop_count = terminal.len() - keep;
+    for (_, id) in terminal.into_iter().take(drop_count) {
+        inner.remove(&id);
     }
 }
 
@@ -195,9 +225,19 @@ pub struct PreviewDecision {
 type PendingPreview = (u64, tokio::sync::oneshot::Sender<PreviewDecision>);
 
 /// 等待前端确认的预览门控。同一时间只允许一个待确认条目。
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct PreviewGate {
     inner: Arc<Mutex<Option<PendingPreview>>>,
+    next_seq: Arc<AtomicU64>,
+}
+
+impl Default for PreviewGate {
+    fn default() -> Self {
+        Self {
+            inner: Default::default(),
+            next_seq: Arc::new(AtomicU64::new(1)),
+        }
+    }
 }
 
 impl PreviewGate {
@@ -205,11 +245,13 @@ impl PreviewGate {
         Self::default()
     }
 
-    /// 注册一条待确认预览；旧的未决条目会被丢弃（接收端得到错误）。
-    pub fn register(&self, seq: u64) -> tokio::sync::oneshot::Receiver<PreviewDecision> {
+    /// 注册一条待确认预览，返回全进程单调递增的序号，跨任务不重用。
+    /// 旧的未决条目会被丢弃（接收端得到错误）。
+    pub fn register(&self) -> (u64, tokio::sync::oneshot::Receiver<PreviewDecision>) {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = tokio::sync::oneshot::channel();
         *self.inner.lock() = Some((seq, tx));
-        rx
+        (seq, rx)
     }
 
     /// 前端回执；seq 不匹配时返回 false。
@@ -286,18 +328,18 @@ mod tests {
     #[tokio::test]
     async fn preview_gate_resolves_only_matching_seq() {
         let gate = PreviewGate::new();
-        let rx = gate.register(7);
+        let (seq, rx) = gate.register();
         let approve = || PreviewDecision {
             approved: true,
             xwjl: None,
             zjfs: None,
         };
-        assert!(!gate.resolve(8, approve()), "seq 不匹配不能误确认");
-        assert!(gate.resolve(7, approve()));
+        assert!(!gate.resolve(seq + 1, approve()), "seq 不匹配不能误确认");
+        assert!(gate.resolve(seq, approve()));
         assert!(rx.await.unwrap().approved);
         // 重复回执无效
         assert!(!gate.resolve(
-            7,
+            seq,
             PreviewDecision {
                 approved: false,
                 xwjl: None,
@@ -306,11 +348,23 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn registry_keeps_only_recent_terminal_tasks() {
+        let registry = TaskRegistry::new();
+        for _ in 0..25 {
+            let (id, _token) = registry.spawn_token(TaskKind::Fill, 1);
+            registry.finish(&id, TaskState::Done, "ok");
+        }
+        registry.gc(5);
+        assert_eq!(registry.list().len(), 5);
+    }
+
     #[tokio::test]
     async fn preview_gate_new_registration_drops_previous() {
         let gate = PreviewGate::new();
-        let first = gate.register(1);
-        let _second = gate.register(2);
+        let (seq1, first) = gate.register();
+        let (seq2, _second) = gate.register();
+        assert!(seq2 > seq1, "序号必须单调递增");
         assert!(first.await.is_err(), "被替换的待确认条目应收到错误");
     }
 }

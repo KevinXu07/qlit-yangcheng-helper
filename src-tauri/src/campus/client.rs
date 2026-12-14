@@ -18,7 +18,10 @@ use std::sync::OnceLock;
 
 use crate::campus::session::shared_client;
 use crate::dto::CampusRecord;
-use crate::error::{preview, AppError, AppResult};
+use crate::error::{preview, read_body_limited, AppError, AppResult, ErrorCode};
+
+/// 校园响应体上限（SSO 页面 + 记录列表都有余量）。
+const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
 
 pub const BASE: &str = "https://pass.qlit.edu.cn";
 
@@ -144,7 +147,8 @@ impl YangchengClient {
 
     async fn parse_json_response(response: reqwest::Response, label: &str) -> AppResult<Value> {
         let status = response.status().as_u16();
-        let body = response.text().await?;
+        let body =
+            read_body_limited(response, MAX_BODY_BYTES, ErrorCode::CampusProtocol, label).await?;
         if !(200..300).contains(&status) {
             return Err(AppError::from_campus_status(status, label, &body));
         }
@@ -173,7 +177,7 @@ impl YangchengClient {
             .json(body)
             .send()
             .await?;
-        Self::parse_json_response(response, &format!("接口 lk={} ", lk_code)).await
+        Self::parse_json_response(response, &format!("接口 lk={}", lk_code)).await
     }
 
     /// 完整鉴权链。session 失效返回 AUTH_EXPIRED。
@@ -190,7 +194,13 @@ impl YangchengClient {
             .send()
             .await?;
         let status = response.status().as_u16();
-        let body = response.text().await?;
+        let body = read_body_limited(
+            response,
+            MAX_BODY_BYTES,
+            ErrorCode::CampusProtocol,
+            "SSO 页面",
+        )
+        .await?;
         if !(200..300).contains(&status) {
             return Err(AppError::from_campus_status(status, "SSO 页面", &body));
         }
@@ -446,12 +456,14 @@ fn value_string(value: Option<&Value>) -> String {
 /// 把服务端记录对象解析为强类型；缺少日期或 ID 的记录被跳过。
 pub fn parse_record(value: &Value) -> Option<CampusRecord> {
     let rq = value_string(value.get("RQ"));
-    if rq.len() < 10 {
+    // 按字符（而非字节）取前 10 位，避免服务端返回多字节字符时在非边界处切片 panic。
+    let date: String = rq.chars().take(10).collect();
+    if date.chars().count() != 10 || !date.chars().all(|c| c.is_ascii_digit() || c == '-') {
         return None;
     }
     Some(CampusRecord {
         id: value_string(value.get("ID")),
-        rq: rq[..10].to_string(),
+        rq: date,
         category: value_string(value.get("HXG")),
         xwjl: value_string(value.get("XWJL")),
         zjfs: value_string(value.get("ZJFS")),
@@ -533,6 +545,13 @@ mod tests {
         assert_eq!(record.id, "42");
         assert_eq!(record.rq, "2026-06-01");
         assert!(parse_record(&json!({"ID": "1"})).is_none());
+    }
+
+    #[test]
+    fn parse_record_never_panics_on_multibyte_rq() {
+        // 每个汉字占 3 字节；旧实现 rq[..10] 会在字符边界内切片并 panic。
+        assert!(parse_record(&json!({"ID": "1", "RQ": "一二三四五六七八"})).is_none());
+        assert!(parse_record(&json!({"ID": "1", "RQ": "2026/06/01 00:00"})).is_none());
     }
 
     #[test]

@@ -13,7 +13,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ai::parse::ai_response_content;
 use crate::dto::AiConfig;
-use crate::error::{preview, AppError, AppResult, ErrorCode};
+use crate::error::{preview, read_body_limited, AppError, AppResult, ErrorCode};
+
+/// AI 响应体上限。
+const MAX_AI_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiProtocol {
@@ -57,13 +60,10 @@ pub fn ai_endpoint_candidates(base: &str) -> AppResult<Vec<(AiProtocol, String)>
                 .unwrap_or(true)
         })
         .unwrap_or(false);
-    let special_root = endpoint
-        .trim_end_matches('/')
-        .to_ascii_lowercase()
-        .starts_with("https://api.deepseek.com")
-        || endpoint
-            .to_ascii_lowercase()
-            .starts_with("https://api.minimaxi.com");
+    let special_root = url::Url::parse(endpoint)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(|host| host.to_ascii_lowercase()))
+        .is_some_and(|host| host == "api.deepseek.com" || host == "api.minimaxi.com");
 
     if is_root || special_root {
         let versioned = format!("{}/v1", endpoint);
@@ -260,7 +260,13 @@ pub async fn post_ai_completion(
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
-        let body = response.text().await?;
+        let body = read_body_limited(
+            response,
+            MAX_AI_BODY_BYTES,
+            ErrorCode::AiUpstream,
+            "AI 服务",
+        )
+        .await?;
 
         if (200..300).contains(&status) {
             if is_html_response(&content_type, &body) {
@@ -357,7 +363,13 @@ pub async fn list_models(ai: &AiConfig, token: &CancellationToken) -> AppResult<
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
-        let body = response.text().await?;
+        let body = read_body_limited(
+            response,
+            MAX_AI_BODY_BYTES,
+            ErrorCode::AiUpstream,
+            "模型列表接口",
+        )
+        .await?;
 
         if matches!(status, 404 | 405 | 501) || is_html_response(&content_type, &body) {
             last_error = Some(AppError::new(

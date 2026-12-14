@@ -246,6 +246,26 @@ impl From<serde_json::Error> for AppError {
 
 pub type AppResult<T> = Result<T, AppError>;
 
+/// 读取响应体并施加大小上限，避免异常端点返回超大响应耗尽内存。
+pub async fn read_body_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    code: ErrorCode,
+    label: &str,
+) -> AppResult<String> {
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if buf.len() + chunk.len() > max_bytes {
+            return Err(AppError::new(
+                code,
+                format!("{}响应过大（超过 {} 字节），已中止读取", label, max_bytes),
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 /// 与旧版 `_preview_text` 一致：压缩空白并按字符截断。
 pub fn preview(text: &str, limit: usize) -> String {
     let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");

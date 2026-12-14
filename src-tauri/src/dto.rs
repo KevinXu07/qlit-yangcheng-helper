@@ -56,7 +56,7 @@ impl Default for AppSettings {
 }
 
 /// AI 运行时配置（含 key，只在进程内存里传递，绝不序列化到前端/磁盘）。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AiConfig {
     pub base: String,
     pub key: String,
@@ -67,6 +67,25 @@ pub struct AiConfig {
     pub zjfs_min: u32,
     pub zjfs_max: u32,
     pub prompt_template: String,
+}
+
+impl std::fmt::Debug for AiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiConfig")
+            .field("base", &self.base)
+            .field(
+                "key",
+                &format!("[REDACTED，{} 字符]", self.key.chars().count()),
+            )
+            .field("model", &self.model)
+            .field("style", &self.style)
+            .field("xwjl_min", &self.xwjl_min)
+            .field("xwjl_max", &self.xwjl_max)
+            .field("zjfs_min", &self.zjfs_min)
+            .field("zjfs_max", &self.zjfs_max)
+            .field("prompt_template_len", &self.prompt_template.chars().count())
+            .finish()
+    }
 }
 
 impl AiConfig {
@@ -99,10 +118,26 @@ impl AiConfig {
                 "请填写 API Base（例如 https://api.openai.com/v1）",
             ));
         }
-        if !(self.base.starts_with("https://")
-            || self.base.starts_with("http://127.0.0.1")
-            || self.base.starts_with("http://localhost"))
-        {
+        let parsed: url::Url = url::Url::parse(&self.base)
+            .map_err(|_| crate::error::AppError::validation("ai_base", "API Base 不是合法 URL"))?;
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            return Err(crate::error::AppError::validation(
+                "ai_base",
+                "API Base 不能包含查询参数或片段（?/#）",
+            ));
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(crate::error::AppError::validation(
+                "ai_base",
+                "API Base 不能包含用户名或密码",
+            ));
+        }
+        let is_local = matches!(
+            parsed.host_str(),
+            Some("127.0.0.1") | Some("localhost") | Some("::1") | Some("[::1]")
+        );
+        let scheme_ok = parsed.scheme() == "https" || (parsed.scheme() == "http" && is_local);
+        if !scheme_ok {
             return Err(crate::error::AppError::validation(
                 "ai_base",
                 "API Base 必须使用 HTTPS（本机调试可用 http://localhost）",
@@ -454,6 +489,52 @@ mod tests {
         };
         let ai = AiConfig::from_settings(&secure, "sk-test");
         assert!(ai.validate().is_ok());
+    }
+
+    #[test]
+    fn ai_config_rejects_localhost_lookalike_hosts() {
+        for base in [
+            "http://localhost.evil.com/v1",
+            "http://127.0.0.1.evil.com/v1",
+            "http://localhost.attacker.io:8080/v1",
+            "https://api.example.com/v1?token=abc",
+            "https://user:pass@api.example.com/v1",
+        ] {
+            let settings = AppSettings {
+                ai_base: base.into(),
+                ai_model: "m".into(),
+                ..Default::default()
+            };
+            let ai = AiConfig::from_settings(&settings, "sk-test");
+            assert!(ai.validate().is_err(), "应拒绝：{base}");
+        }
+        for base in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:11434/v1",
+            "http://[::1]:11434/v1",
+            "HTTPS://API.EXAMPLE.COM/V1",
+        ] {
+            let settings = AppSettings {
+                ai_base: base.into(),
+                ai_model: "m".into(),
+                ..Default::default()
+            };
+            let ai = AiConfig::from_settings(&settings, "sk-test");
+            assert!(ai.validate().is_ok(), "应接受：{base}");
+        }
+    }
+
+    #[test]
+    fn ai_config_debug_never_leaks_key() {
+        let settings = AppSettings {
+            ai_base: "https://api.example.com/v1".into(),
+            ai_model: "m".into(),
+            ..Default::default()
+        };
+        let ai = AiConfig::from_settings(&settings, "sk-super-secret-value-1234");
+        let rendered = format!("{:?}", ai);
+        assert!(!rendered.contains("super-secret"));
+        assert!(rendered.contains("[REDACTED"));
     }
 
     #[test]

@@ -332,3 +332,26 @@ async fn ai_timeout_is_classified() {
     );
     assert!(err.is_retryable());
 }
+
+#[tokio::test]
+async fn oversized_ai_body_is_rejected() {
+    let server = MockServer::start().await;
+    let huge = "x".repeat(2_500_000);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(huge))
+        .mount(&server)
+        .await;
+
+    let ai = ai_config(format!("{}/v1", server.uri()));
+    let messages = vec![serde_json::json!({"role": "user", "content": "ping"})];
+    let token = CancellationToken::new();
+    let err = post_ai_completion(&ai, &messages, 20, None, &token)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.code,
+        qlit_yangcheng_helper_lib::error::ErrorCode::AiUpstream
+    );
+    assert!(err.message.contains("响应过大"), "实际：{}", err.message);
+}

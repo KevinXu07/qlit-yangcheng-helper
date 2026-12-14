@@ -179,6 +179,12 @@ pub async fn generate_draft(
         ));
     }
     let reflection = input.reflection.trim();
+    if material.chars().count() > 20_000 || reflection.chars().count() > 20_000 {
+        return Err(AppError::validation(
+            "notes",
+            "活动素材或反思素材过长（最多 20000 字），请拆分到按日期素材中",
+        ));
+    }
 
     let Some(ai) = ai.filter(|cfg| cfg.enabled()) else {
         if reflection.is_empty() {

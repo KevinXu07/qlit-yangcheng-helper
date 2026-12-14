@@ -31,6 +31,19 @@ pub fn start_fill(
         ));
     }
 
+    // 有 Key 时同步校验 AI 配置，快速失败（与任务内部校验一致）。
+    {
+        let key = if request.options.ai_key.trim().is_empty() {
+            state.vault.ai_key().unwrap_or_default()
+        } else {
+            request.options.ai_key.trim().to_string()
+        };
+        if !key.is_empty() {
+            let ai = crate::dto::AiConfig::from_settings(&state.settings_snapshot(), &key);
+            ai.validate()?;
+        }
+    }
+
     let total = estimate_total(&request.options)?;
     let Some((task_id, token)) = state.tasks.try_spawn(TaskKind::Fill, total) else {
         return Err(AppError::new(
@@ -81,7 +94,8 @@ pub fn resolve_fill_preview(
     xwjl: Option<String>,
     zjfs: Option<String>,
 ) -> bool {
-    if state.tasks.snapshot(&task_id).is_none() {
+    // 只接受仍在运行任务的预览回执，避免已结束任务的残留回执误命中新任务。
+    if !state.tasks.is_running(&task_id) {
         return false;
     }
     state.gate.resolve(

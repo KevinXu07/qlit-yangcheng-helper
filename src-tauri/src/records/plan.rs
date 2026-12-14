@@ -78,11 +78,29 @@ pub fn validate_options(options: &FillOptions) -> AppResult<(NaiveDate, NaiveDat
         return Err(AppError::validation("retry", "重试次数最多 5 次"));
     }
     parse_exclude_dates(&options.exclude_dates)?;
+    let mut seen: HashSet<String> = HashSet::new();
     for entry in &options.per_date {
         if entry.date.trim().is_empty() {
             return Err(AppError::validation("per_date", "按日素材缺少日期"));
         }
-        parse_date(&entry.date, "per_date")?;
+        let date = parse_date(&entry.date, "per_date")?;
+        if date < start || date > end {
+            return Err(AppError::validation(
+                "per_date",
+                format!(
+                    "按日素材日期 {} 不在所选范围内（{} 至 {}）",
+                    entry.date.trim(),
+                    start,
+                    end
+                ),
+            ));
+        }
+        if !seen.insert(date.format("%Y-%m-%d").to_string()) {
+            return Err(AppError::validation(
+                "per_date",
+                format!("按日素材日期 {} 重复，请合并为一条", entry.date.trim()),
+            ));
+        }
     }
     Ok((start, end))
 }
@@ -165,8 +183,9 @@ pub fn build_plan(
             .filter(|c| !c.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| {
-                // 与旧版一致：按日期序号轮转，保证可复现。
-                let ordinal = cursor.num_days_from_ce() as usize + 1;
+                // 与旧版一致：按日期序号轮转。chrono 的 num_days_from_ce 与
+                // Python date.toordinal() 相同（0001-01-01 同为 1），不能再 +1。
+                let ordinal = cursor.num_days_from_ce() as usize;
                 rotation[ordinal % rotation.len()].clone()
             });
 
@@ -296,6 +315,39 @@ mod tests {
         opts.fixed_category = "诚实守信".into();
         let plan = build_plan(&opts, &["A".into()], &[]).unwrap();
         assert_eq!(plan[0].category, "诚实守信");
+    }
+
+    #[test]
+    fn rejects_duplicate_and_out_of_range_per_date() {
+        let mut opts = options("2026-06-01", "2026-06-02");
+        opts.per_date = vec![
+            crate::dto::DateMaterial {
+                date: "2026-06-01".into(),
+                notes: "一".into(),
+                ..Default::default()
+            },
+            crate::dto::DateMaterial {
+                date: "2026-06-01".into(),
+                notes: "二".into(),
+                ..Default::default()
+            },
+        ];
+        assert!(validate_options(&opts).is_err());
+
+        opts.per_date = vec![crate::dto::DateMaterial {
+            date: "2026-06-09".into(),
+            notes: "范围外".into(),
+            ..Default::default()
+        }];
+        assert!(validate_options(&opts).is_err());
+    }
+
+    #[test]
+    fn rotation_matches_python_ordinal() {
+        // Python: date(2026,6,1).toordinal() == 739768，% 3 == 1 → 第二个类别。
+        let categories = vec!["A".to_string(), "B".to_string(), "C".to_string()];
+        let plan = build_plan(&options("2026-06-01", "2026-06-01"), &categories, &[]).unwrap();
+        assert_eq!(plan[0].category, "B");
     }
 
     #[test]

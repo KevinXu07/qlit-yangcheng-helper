@@ -50,7 +50,13 @@ pub async fn check_session(state: State<'_, AppState>) -> AppResult<SessionCheck
 #[tauri::command]
 pub async fn load_campus_snapshot(state: State<'_, AppState>) -> AppResult<CampusSnapshot> {
     let session = state.auth.session()?;
-    let (_client, snapshot) = campus::load_snapshot(&session).await?;
+    let (_client, snapshot) = match campus::load_snapshot(&session).await {
+        Ok(pair) => pair,
+        Err(err) => {
+            state.auth.clear_if_expired(&err);
+            return Err(err);
+        }
+    };
     tracing::info!(
         target: "campus",
         "已加载校园数据：学生 {}，学期 {}，记录 {} 条",
