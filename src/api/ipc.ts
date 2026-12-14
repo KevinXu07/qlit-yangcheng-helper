@@ -1,0 +1,93 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AiKeyStatus,
+  AiModelsResult,
+  AiPreviewInput,
+  AiTestResult,
+  ApiError,
+  AppSettings,
+  BootstrapInfo,
+  CampusSnapshot,
+  FillRequest,
+  GeneratedContent,
+  LogEvent,
+  RecordUpdateInput,
+  SessionCheckResult,
+  SessionStatus,
+  StartFillResult,
+  TaskEvent,
+  UpdateCheckResult,
+} from "../types";
+
+/** 把任意 invoke 拒绝值规范化为 ApiError。 */
+export function toApiError(err: unknown): ApiError {
+  if (typeof err === "object" && err !== null && "code" in err && "message" in err) {
+    return err as ApiError;
+  }
+  if (err instanceof Error) {
+    return { code: "INTERNAL", message: err.message, retryable: false };
+  }
+  return { code: "INTERNAL", message: String(err), retryable: false };
+}
+
+export function errorText(err: unknown): string {
+  return toApiError(err).message;
+}
+
+export const ipc = {
+  bootstrap: () => invoke<BootstrapInfo>("bootstrap"),
+
+  getSettings: () => invoke<AppSettings>("get_settings"),
+  saveSettings: (settings: AppSettings) =>
+    invoke<AppSettings>("save_settings", { settings }),
+
+  sessionStatus: () => invoke<SessionStatus>("session_status"),
+  importSession: (raw: string) =>
+    invoke<SessionCheckResult>("import_session", { raw }),
+  clearSession: () => invoke<void>("clear_session"),
+  checkSession: () => invoke<SessionCheckResult>("check_session"),
+  loadCampusSnapshot: () => invoke<CampusSnapshot>("load_campus_snapshot"),
+  importLegacySession: () => invoke<SessionCheckResult>("import_legacy_session"),
+
+  setAiKey: (key: string, remember: boolean) =>
+    invoke<AiKeyStatus>("set_ai_key", { input: { key, remember } }),
+  clearAiKey: () => invoke<AiKeyStatus>("clear_ai_key"),
+  aiKeyStatus: () => invoke<AiKeyStatus>("ai_key_status_command"),
+  testAiConnection: (aiKey?: string) =>
+    invoke<AiTestResult>("test_ai_connection", { ai_key: aiKey }),
+  listAiModels: (aiKey?: string) =>
+    invoke<AiModelsResult>("list_ai_models", { ai_key: aiKey }),
+  previewDraft: (input: AiPreviewInput) =>
+    invoke<GeneratedContent>("preview_draft", { input }),
+  aiConfigured: () => invoke<boolean>("ai_configured"),
+
+  startFill: (request: FillRequest) =>
+    invoke<StartFillResult>("start_fill", { request }),
+  cancelTask: (taskId: string) =>
+    invoke<boolean>("cancel_task", { task_id: taskId }),
+  listTasks: () => invoke<TaskEvent[]>("list_tasks"),
+  resolveFillPreview: (
+    taskId: string,
+    seq: number,
+    approved: boolean,
+    xwjl?: string,
+    zjfs?: string,
+  ) =>
+    invoke<boolean>("resolve_fill_preview", {
+      task_id: taskId,
+      seq,
+      approved,
+      xwjl,
+      zjfs,
+    }),
+  saveRecord: (input: RecordUpdateInput) =>
+    invoke<void>("save_record", { input }),
+
+  getLogs: (limit?: number) => invoke<LogEvent[]>("get_logs", { limit }),
+  clearLogs: () => invoke<void>("clear_logs"),
+  exportLogs: () => invoke<string>("export_logs"),
+
+  updateCheck: () => invoke<UpdateCheckResult>("update_check"),
+  updateInstall: () => invoke<UpdateCheckResult>("update_install"),
+  updaterReady: () => invoke<boolean>("updater_ready"),
+};

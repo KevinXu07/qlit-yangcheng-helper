@@ -1,0 +1,126 @@
+import { ref } from "vue";
+import { defineStore } from "pinia";
+
+import { ipc } from "../api/ipc";
+import type {
+  CampusSnapshot,
+  MigrationReport,
+  SessionCheckResult,
+  SessionStatus,
+} from "../types";
+import { useAppStore } from "./app";
+
+export const useAuthStore = defineStore("auth", () => {
+  const app = useAppStore();
+  const session = ref<SessionStatus>({
+    stored: false,
+    masked: null,
+    persisted: false,
+    backend: "",
+  });
+  const snapshot = ref<CampusSnapshot | null>(null);
+  const lastResult = ref<SessionCheckResult | null>(null);
+  const importing = ref(false);
+  const checking = ref(false);
+  const loadingSnapshot = ref(false);
+
+  function applyStatus(status: SessionStatus): void {
+    session.value = status;
+    app.updateSession(status);
+  }
+
+  function hydrate(): void {
+    if (app.boot) {
+      session.value = app.boot.session;
+    }
+  }
+
+  async function refreshStatus(): Promise<void> {
+    applyStatus(await ipc.sessionStatus());
+  }
+
+  async function importSession(raw: string): Promise<SessionCheckResult> {
+    importing.value = true;
+    try {
+      const result = await ipc.importSession(raw);
+      lastResult.value = result;
+      if (result.valid) {
+        await refreshStatus();
+        await loadSnapshot();
+      }
+      return result;
+    } finally {
+      importing.value = false;
+    }
+  }
+
+  async function importLegacy(): Promise<SessionCheckResult> {
+    importing.value = true;
+    try {
+      const result = await ipc.importLegacySession();
+      lastResult.value = result;
+      if (result.valid) {
+        await refreshStatus();
+        await loadSnapshot();
+      }
+      return result;
+    } finally {
+      importing.value = false;
+    }
+  }
+
+  async function check(): Promise<SessionCheckResult> {
+    checking.value = true;
+    try {
+      const result = await ipc.checkSession();
+      lastResult.value = result;
+      if (!result.valid) {
+        await refreshStatus();
+      }
+      return result;
+    } finally {
+      checking.value = false;
+    }
+  }
+
+  async function loadSnapshot(): Promise<CampusSnapshot> {
+    loadingSnapshot.value = true;
+    try {
+      const data = await ipc.loadCampusSnapshot();
+      snapshot.value = data;
+      return data;
+    } finally {
+      loadingSnapshot.value = false;
+    }
+  }
+
+  async function clear(): Promise<void> {
+    await ipc.clearSession();
+    snapshot.value = null;
+    lastResult.value = null;
+    await refreshStatus();
+  }
+
+  const migration = ref<MigrationReport | null>(null);
+  function hydrateMigration(): void {
+    migration.value = app.boot?.migration ?? null;
+  }
+
+  return {
+    session,
+    snapshot,
+    lastResult,
+    importing,
+    checking,
+    loadingSnapshot,
+    migration,
+    hydrate,
+    refreshStatus,
+    importSession,
+    importLegacy,
+    check,
+    loadSnapshot,
+    clear,
+    hydrateMigration,
+  };
+});
