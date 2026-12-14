@@ -77,7 +77,7 @@ cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings &
 
 
 Windows Release 已做启动冒烟（启动 7 秒无崩溃、日志正常写入）；六个页面在 mock IPC
-预览下完成浅色/深色布局检查。尚未在真实学校账号、macOS 或 Linux 上运行验证，详见
+预览下完成浅色/深色布局检查（界面为原生设置式紧凑布局）。尚未在真实学校账号、macOS 或 Linux 上运行验证，详见
 [docs/FEATURE_MATRIX.md](docs/FEATURE_MATRIX.md)。
 
 ## 项目结构
