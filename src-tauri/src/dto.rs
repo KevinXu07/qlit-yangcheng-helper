@@ -1,0 +1,468 @@
+use serde::{Deserialize, Serialize};
+
+// ──────────────────────── 设置（非敏感） ────────────────────────
+
+/// 非敏感应用设置。AI Key 与 session 永远不进入该结构。
+/// 字段命名沿用旧版 settings.json 的 snake_case，便于迁移兼容。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub theme_mode: String, // light / dark / system
+    pub ai_base: String,
+    pub ai_model: String,
+    pub ai_style: String,
+    pub xwjl_min: u32,
+    pub xwjl_max: u32,
+    pub zjfs_min: u32,
+    pub zjfs_max: u32,
+    pub prompt_template: String,
+    pub skip_weekend: bool,
+    pub force_override: bool,
+    pub confirm_each: bool,
+    pub exclude_dates: String,
+    pub interval: f64,
+    pub retry: u32,
+    pub category_mode: String, // rotate-all / fixed / rotate-subset
+    pub category_text: String, // fixed 时为单个类别；subset 时逗号分隔
+    pub remember_ai_key: bool,
+    /// 自定义更新清单地址；空表示使用编译期配置。
+    pub update_endpoint: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme_mode: "system".into(),
+            ai_base: String::new(),
+            ai_model: String::new(),
+            ai_style: "正式".into(),
+            xwjl_min: 150,
+            xwjl_max: 250,
+            zjfs_min: 120,
+            zjfs_max: 200,
+            prompt_template: String::new(),
+            skip_weekend: false,
+            force_override: false,
+            confirm_each: true,
+            exclude_dates: String::new(),
+            interval: 1.0,
+            retry: 1,
+            category_mode: "rotate-all".into(),
+            category_text: String::new(),
+            remember_ai_key: true,
+            update_endpoint: String::new(),
+        }
+    }
+}
+
+/// AI 运行时配置（含 key，只在进程内存里传递，绝不序列化到前端/磁盘）。
+#[derive(Debug, Clone)]
+pub struct AiConfig {
+    pub base: String,
+    pub key: String,
+    pub model: String,
+    pub style: String,
+    pub xwjl_min: u32,
+    pub xwjl_max: u32,
+    pub zjfs_min: u32,
+    pub zjfs_max: u32,
+    pub prompt_template: String,
+}
+
+impl AiConfig {
+    pub fn from_settings(settings: &AppSettings, key: &str) -> Self {
+        Self {
+            base: settings.ai_base.trim().to_string(),
+            key: key.trim().to_string(),
+            model: settings.ai_model.trim().to_string(),
+            style: if settings.ai_style.trim().is_empty() {
+                "正式".into()
+            } else {
+                settings.ai_style.trim().to_string()
+            },
+            xwjl_min: settings.xwjl_min,
+            xwjl_max: settings.xwjl_max,
+            zjfs_min: settings.zjfs_min,
+            zjfs_max: settings.zjfs_max,
+            prompt_template: settings.prompt_template.clone(),
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        !self.key.is_empty() && !self.base.is_empty() && !self.model.is_empty()
+    }
+
+    pub fn validate(&self) -> Result<(), crate::error::AppError> {
+        if self.base.is_empty() {
+            return Err(crate::error::AppError::validation(
+                "ai_base",
+                "请填写 API Base（例如 https://api.openai.com/v1）",
+            ));
+        }
+        if !(self.base.starts_with("https://")
+            || self.base.starts_with("http://127.0.0.1")
+            || self.base.starts_with("http://localhost"))
+        {
+            return Err(crate::error::AppError::validation(
+                "ai_base",
+                "API Base 必须使用 HTTPS（本机调试可用 http://localhost）",
+            ));
+        }
+        if self.key.is_empty() {
+            return Err(crate::error::AppError::new(
+                crate::error::ErrorCode::AiNotConfigured,
+                "请填写 API Key",
+            ));
+        }
+        if self.model.is_empty() {
+            return Err(crate::error::AppError::validation(
+                "ai_model",
+                "请填写模型名称",
+            ));
+        }
+        Ok(())
+    }
+}
+
+// ──────────────────────── 填写请求 ────────────────────────
+
+/// 某一天的用户素材覆盖。所有字段都是用户真实提供的内容。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DateMaterial {
+    /// YYYY-MM-DD
+    pub date: String,
+    pub notes: String,
+    pub reflection: String,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FillOptions {
+    pub start: String,
+    pub end: String,
+    pub category_mode: String,
+    pub fixed_category: String,
+    pub categories: Vec<String>,
+    pub skip_weekend: bool,
+    pub force_override: bool,
+    pub confirm_each: bool,
+    pub exclude_dates: Vec<String>,
+    pub submit_interval: f64,
+    pub retry: u32,
+    /// 共享素材：用户真实活动记录，逐日套用（可被 per_date 覆盖）。
+    pub notes: String,
+    /// 共享反思素材；AI 未启用时必须提供，否则当天无法出稿。
+    pub reflections: String,
+    /// 按日期覆盖的素材。
+    pub per_date: Vec<DateMaterial>,
+    /// 本次任务临时使用的 AI Key（仅内存，不落盘）。为空则读取钥匙串。
+    pub ai_key: String,
+}
+
+impl Default for FillOptions {
+    fn default() -> Self {
+        Self {
+            start: String::new(),
+            end: String::new(),
+            category_mode: "rotate-all".into(),
+            fixed_category: String::new(),
+            categories: vec![],
+            skip_weekend: false,
+            force_override: false,
+            confirm_each: true,
+            exclude_dates: vec![],
+            submit_interval: 0.0,
+            retry: 0,
+            notes: String::new(),
+            reflections: String::new(),
+            per_date: vec![],
+            ai_key: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FillRequest {
+    pub options: FillOptions,
+}
+
+// ──────────────────────── 任务与事件 ────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskKind {
+    Fill,
+    CheckSession,
+    TestAi,
+    ListModels,
+    PreviewAi,
+    SessionInfo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskState {
+    Running,
+    Cancelling,
+    Cancelled,
+    Done,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TaskEvent {
+    pub task_id: String,
+    pub kind: TaskKind,
+    pub state: TaskState,
+    pub done: u32,
+    pub total: u32,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogEvent {
+    pub ts: String,
+    pub level: String, // TRACE / DEBUG / INFO / WARN / ERROR
+    pub message: String,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FillPreviewEvent {
+    pub task_id: String,
+    pub seq: u64,
+    pub rq: String,
+    pub category: String,
+    pub xwjl: String,
+    pub zjfs: String,
+    pub source: String, // ai / material
+}
+
+// ──────────────────────── 结果载荷 ────────────────────────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionStatus {
+    pub stored: bool,
+    pub masked: Option<String>,
+    /// 是否成功写入系统安全存储；false 表示仅本次运行有效。
+    pub persisted: bool,
+    pub backend: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionCheckResult {
+    pub valid: bool,
+    pub detail: String,
+    pub persisted: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CampusRecord {
+    pub id: String,
+    pub rq: String,
+    pub category: String,
+    pub xwjl: String,
+    pub zjfs: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CampusSnapshot {
+    pub student: String,
+    pub term: String,
+    pub categories: Vec<String>,
+    pub records: Vec<CampusRecord>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiTestResult {
+    pub connected: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiModelsResult {
+    pub models: Vec<String>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GeneratedContent {
+    pub xwjl: String,
+    pub zjfs: String,
+    /// ai = AI 润色；material = 用户原始素材
+    pub source: String,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FillDayResult {
+    pub rq: String,
+    pub category: String,
+    pub status: String, // ok / fail / skip
+    pub action: String, // submit / update / none
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FillSummary {
+    pub ok: u32,
+    pub fail: u32,
+    pub skip: u32,
+    pub total: u32,
+    pub cancelled: bool,
+    pub days: Vec<FillDayResult>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiKeyStatus {
+    pub stored: bool,
+    pub masked: Option<String>,
+    pub persisted: bool,
+    pub backend: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BlockedFeatureStatus {
+    pub feature: String,
+    pub blocked: bool,
+    pub reason: String,
+    pub alternatives: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct MigrationReport {
+    /// 是否检测过旧版目录。
+    pub checked: bool,
+    /// 旧版明文 session 是否存在（不会自动导入/删除）。
+    pub legacy_session_present: bool,
+    /// 旧版明文 AI Key 是否存在。
+    pub legacy_ai_key_present: bool,
+    /// Windows DPAPI 凭据文件是否存在（无法解密）。
+    pub dpapi_present: bool,
+    /// 已合并的非敏感设置键。
+    pub settings_merged: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BootstrapInfo {
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub secure_store: String,
+    pub data_dir: String,
+    pub log_dir: String,
+    pub settings: AppSettings,
+    pub session: SessionStatus,
+    pub ai_key: AiKeyStatus,
+    pub migration: MigrationReport,
+    pub auth_capture: BlockedFeatureStatus,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateCheckResult {
+    /// not_configured / up_to_date / available / error
+    pub status: String,
+    pub current_version: String,
+    pub version: Option<String>,
+    pub notes: Option<String>,
+    pub date: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateProgressEvent {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub phase: String, // downloading / installing / done
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StartFillResult {
+    pub task_id: String,
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiKeyInput {
+    pub key: String,
+    pub remember: bool,
+}
+
+impl Default for AiKeyInput {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            remember: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiPreviewInput {
+    pub category: String,
+    pub rq: String,
+    pub material: String,
+    pub reflection: String,
+    /// 本次临时使用的 Key（仅内存）。
+    pub ai_key: String,
+}
+
+/// 编辑并更新一条已存在的记录。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordUpdateInput {
+    pub record_id: String,
+    pub rq: String,
+    pub category: String,
+    pub xwjl: String,
+    pub zjfs: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_defaults_are_sane() {
+        let s = AppSettings::default();
+        assert_eq!(s.theme_mode, "system");
+        assert!(s.ai_base.is_empty(), "默认不指向任何第三方服务");
+        assert!(s.xwjl_min < s.xwjl_max);
+        assert!(s.zjfs_min < s.zjfs_max);
+    }
+
+    #[test]
+    fn ai_config_requires_https_or_local() {
+        let insecure = AppSettings {
+            ai_base: "http://example.com/v1".into(),
+            ai_model: "m".into(),
+            ..Default::default()
+        };
+        let ai = AiConfig::from_settings(&insecure, "sk-test");
+        assert!(ai.validate().is_err());
+
+        let secure = AppSettings {
+            ai_base: "https://api.example.com/v1".into(),
+            ai_model: "m".into(),
+            ..Default::default()
+        };
+        let ai = AiConfig::from_settings(&secure, "sk-test");
+        assert!(ai.validate().is_ok());
+    }
+
+    #[test]
+    fn fill_options_are_backward_serializable() {
+        // 旧前端可能只发部分字段，serde(default) 必须补齐。
+        let value = serde_json::json!({"start": "2026-01-01", "end": "2026-01-02"});
+        let opts: FillOptions = serde_json::from_value(value).unwrap();
+        assert_eq!(opts.start, "2026-01-01");
+        assert!(opts.notes.is_empty());
+        assert!(opts.confirm_each);
+    }
+}

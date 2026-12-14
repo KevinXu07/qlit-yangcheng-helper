@@ -1,0 +1,12 @@
+{
+  "identifier": "default",
+  "description": "主窗口的默认权限：核心能力与打开链接/目录。",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "opener:default",
+    "opener:allow-open-path"
+  ]
+}
