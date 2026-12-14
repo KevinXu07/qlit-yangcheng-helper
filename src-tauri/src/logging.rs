@@ -288,8 +288,12 @@ pub fn init(app: AppHandle, log_dir: PathBuf) {
     let hub = hub();
     hub.attach(app, log_dir);
 
+    // 业务日志使用简短 target（app/fill/auth/...），因此默认级别必须是 info；
+    // 第三方依赖保持 warn，避免连接池/窗口事件刷屏。
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        EnvFilter::new("warn,qlit_yangcheng_helper_lib=debug,qlit_yangcheng_helper=info")
+        EnvFilter::new(
+            "info,hyper=warn,h2=warn,reqwest=warn,rustls=warn,tokio=warn,tao=warn,wry=warn,             qlit_yangcheng_helper_lib=debug",
+        )
     });
     let registry = tracing_subscriber::registry()
         .with(filter)

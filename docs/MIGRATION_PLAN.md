@@ -80,6 +80,8 @@
 | `cargo fmt --check` | 通过 | — |
 | `cargo clippy -D warnings` | 通过 | — |
 | Windows Release 构建 | 通过 | 见 README「实测构建结果」 |
+| 启动冒烟（Release exe） | 通过 | 启动 7 秒无崩溃；日志写入 `%LOCALAPPDATA%/…/logs` |
+| UI 布局（mock IPC 预览） | 通过 | 六页在浅/深主题下渲染正常；预览脚本验证后已移除 |
 | 安装包体积 | 已测量 | exe 约 7.3 MiB；NSIS 约 2.8 MiB；MSI 约 3.7 MiB |
 | 真实账号 E2E | **未验证** | 需要用户本人凭据与网络环境 |
 | macOS / Linux 实机 | **未验证** | 需要对应平台机器 |

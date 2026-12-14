@@ -48,16 +48,13 @@
       "nsis": {
         "installMode": "currentUser",
         "displayLanguageSelector": false,
-        "languages": ["SimpChinese"]
+        "languages": [
+          "SimpChinese"
+        ]
       }
     },
     "macOS": {
       "minimumSystemVersion": "11.0"
-    },
-    "linux": {
-      "deb": {
-        "depends": []
-      }
     }
   },
   "plugins": {

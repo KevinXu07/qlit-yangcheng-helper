@@ -181,8 +181,7 @@ const recentRecords = computed(() => (auth.snapshot?.records ?? []).slice(0, 6))
         type="password"
         show-password-on="click"
         placeholder="粘贴 JSESSIONID"
-        class="mt-12"
-        :autosize="{ minRows: 2, maxRows: 4 }"
+        class="mt-12 session-input"
         @keydown.enter.prevent="importSession"
       />
       <div class="row mt-12">
@@ -303,6 +302,10 @@ const recentRecords = computed(() => (auth.snapshot?.records ?? []).slice(0, 6))
 .alts {
   margin: 6px 0 0;
   padding-left: 18px;
+}
+
+.session-input {
+  width: 100%;
 }
 
 .preview {

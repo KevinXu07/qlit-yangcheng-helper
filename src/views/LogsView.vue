@@ -77,8 +77,7 @@ async function clear(): Promise<void> {
 async function copyLogs(): Promise<void> {
   const text = filtered.value
     .map((entry) => `${entry.ts} [${entry.level}] [${entry.target}] ${entry.message}`)
-    .join("
-");
+    .join("\n");
   if (!text) {
     message.warning("没有可复制的日志");
     return;

@@ -96,7 +96,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
         >
           <component :is="item.icon" :size="17" :stroke-width="1.8" />
           <span class="nav-label">{{ item.label }}</span>
-          <span class="nav-key">Alt {{ index + 1 }}</span>
+          <span class="nav-key" aria-hidden="true">Alt {{ index + 1 }}</span>
         </button>
       </nav>
 

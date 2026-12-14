@@ -249,17 +249,17 @@ const modelOptions = computed(() =>
         <div>
           <span class="field-label">行为记录字数范围</span>
           <div class="row">
-            <n-input-number v-model:value="form.xwjlMin" :min="1" :max="2000" />
+            <n-input-number v-model:value="form.xwjlMin" :min="1" :max="2000" style="width: 120px" />
             <span class="muted">—</span>
-            <n-input-number v-model:value="form.xwjlMax" :min="1" :max="2000" />
+            <n-input-number v-model:value="form.xwjlMax" :min="1" :max="2000" style="width: 120px" />
           </div>
         </div>
         <div>
           <span class="field-label">总结反思字数范围</span>
           <div class="row">
-            <n-input-number v-model:value="form.zjfsMin" :min="1" :max="2000" />
+            <n-input-number v-model:value="form.zjfsMin" :min="1" :max="2000" style="width: 120px" />
             <span class="muted">—</span>
-            <n-input-number v-model:value="form.zjfsMax" :min="1" :max="2000" />
+            <n-input-number v-model:value="form.zjfsMax" :min="1" :max="2000" style="width: 120px" />
           </div>
         </div>
       </div>

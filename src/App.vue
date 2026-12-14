@@ -45,6 +45,12 @@ const themeOverrides = computed<GlobalThemeOverrides>(() => ({
   Button: {
     fontWeight: "500",
   },
+  Input: {
+    placeholderColor: app.resolvedTheme === "dark" ? "#8b93a1" : "#7c828d",
+  },
+  InternalSelection: {
+    placeholderColor: app.resolvedTheme === "dark" ? "#8b93a1" : "#7c828d",
+  },
 }));
 
 watch(
@@ -65,6 +71,10 @@ onMounted(async () => {
   ai.hydrate();
   await logs.load();
   await records.hydrate().catch(() => undefined);
+  if (app.boot.session.stored) {
+    // 已有凭据时后台加载学期信息；失败只记录日志，不阻塞界面。
+    void auth.loadSnapshot().catch(() => undefined);
+  }
   dispose = await bindBackendEvents({
     onLog: (event) => logs.add(event),
     onTask: (event) => records.applyTask(event),
