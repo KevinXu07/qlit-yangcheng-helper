@@ -1,65 +1,64 @@
 # 凭据获取与安全边界（AUTH_MIGRATION）
 
-> 结论：**V2 不实现旧版的 mitmdump 抓取**。自动抓取在代码中恒为 `blocked`，
-> 只支持用户手动导入本人 JSESSIONID。
+获取登录凭据有两种方式：**自动抓取**（本机临时代理）与**手动导入**。
+自动抓取在 Windows/macOS 上实现，Linux 上不可用并明确提示。
 
-## 1. 旧版机制回顾
+## 1. 自动抓取怎么工作
 
-Windows / macOS 旧版“抓取凭证”流程：
+1. 用户在账号页确认后，应用生成一个本地 CA（`QLIT Capture CA`），
+   私钥保存在应用数据目录 `mitm/ca.key.pem`（Unix 下 0600）。
+2. 把 CA 安装到当前用户信任库（Windows：`certutil -addstore Root`；
+   macOS：`security add-trusted-cert` 到登录钥匙串）。
+3. 快照当前系统代理（及 Windows 的 WebView2 环境变量），
+   写入恢复快照 `capture-state.json`，再把系统代理设为 `127.0.0.1:<随机端口>`，
+   Windows 同时给 WebView2 加 `--proxy-server` 参数。
+4. 用户完全退出微信（含托盘）后重新打开，在微服务里完成登录；
+   代理只对 `pass.qlit.edu.cn` 做 TLS 解密，并校验其请求 Cookie 中的
+   `JSESSIONID`，校验通过才结束抓取。其他域名走原始 TCP 直通，不解密。
+5. 结束或取消后恢复代理与环境变量、移除系统信任库中的抓取证书、清快照。
 
-1. 启动本地 mitmdump（127.0.0.1:18888）。
-2. 生成 mitmproxy CA 并写入当前用户根证书存储。
-3. 改写系统代理，使微信桌面版流量经过 mitmdump。
-4. 改写 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`（Windows）。
-5. 用户重新登录微信内校园服务后，从解密的 TLS 流量中提取 `JSESSIONID`。
+抓取不到时最多等 300 秒（前端可停）。若微信里残留旧 Cookie 校验失败，
+代理继续等待，不会误存。
 
-## 2. 为什么不再移植
+## 2. 为什么这样设计（相对旧版 mitmproxy 方案的收敛）
 
-- **TLS 中间人**：CA 私钥一旦泄漏，可对用户任意 HTTPS 流量解密。
-- **系统级副作用**：全局代理、浏览器参数、证书存储；崩溃恢复复杂且易残留。
-- **合规风险**：拦截第三方应用（微信）的网络栈，可能违反平台条款。
-- **凭据面扩大**：代理期间经过的不只校园 Cookie。
+旧版捆绑 mitmproxy 并做全量解密。本版改为 Rust 原生实现，范围收敛为：
 
-代码中 `auth::capture_status()` 返回结构化 `BLOCKED` 状态，前端展示原因与替代方案。
-**不要在没有重新评估风险的情况下移除该保护。**
+| 旧版 | 本版 |
+| --- | --- |
+| 捆绑 mitmproxy 二进制（+Python 运行时） | 无外部二进制，单 exe |
+| 解密途径流量 | 只解密 `pass.qlit.edu.cn`，其余直通 |
+| CA 长期保留在信任库 | 结束/取消后移除；设置页可随时清除 |
+| 凭据文件另行落盘 | 只写系统安全存储，日志只记状态 |
 
-## 3. 当前支持的方式（手动导入）
+仍需用户注意：装 CA 与改系统代理是系统级副作用，所以必须用户显式确认、
+全程可取消、异常退出后下一次启动会自动按快照恢复。
 
-1. 用户在自己的浏览器中登录 `pass.qlit.edu.cn`。
-2. 开发者工具 → Cookies → 复制 `JSESSIONID` 值（通常带 `.tomcat` 后缀）。
-3. 应用“账号”页粘贴；支持纯值或整段 `JSESSIONID=...`。
-4. 应用调用 SSO 探活；**仅当有效**才写入系统安全存储。
-5. 过期后重复导入。
+## 3. 手动导入（兜底）
 
-不引入任何系统级副作用；凭据生命周期由用户掌握。
+1. 在自己的浏览器里登录 `pass.qlit.edu.cn`。
+2. 开发者工具 → Cookies → 复制 `JSESSIONID`。
+3. 在账号页粘贴（纯值或整段 `JSESSIONID=...` 均可），应用探活通过后存钥匙串。
 
 ## 4. 凭据存储
 
-| 平台 | 后端 | 说明 |
-| --- | --- | --- |
-| Windows | Credential Manager | 当前用户范围 |
-| macOS | Keychain | 首次可能弹授权 |
-| Linux | Secret Service | 需要 D-Bus 会话总线 |
-
-- `SecretVault` 同时维护内存缓存；写钥匙串失败时返回 `persisted=false`，
-  凭据仅本次运行有效，UI 明确提示。
-- **不会**回退到明文文件。
-- Key 条目：service `qlit-yangcheng-helper`，user `campus-session` / `ai-key`。
+| 平台 | 后端 |
+| --- | --- |
+| Windows | Credential Manager（当前用户） |
+| macOS | 登录钥匙串 |
+| Linux | Secret Service；不可用时仅内存，不回落明文 |
 
 ## 5. 旧版数据：只检测，不自动处理
 
 | 旧数据 | V2 行为 |
 | --- | --- |
-| `~/.campus_auth/session.txt`（mac 明文） | 只检测；用户点击“导入旧版 session”后才读取、校验、写入安全存储；**不删除文件** |
-| `~/.campus_auth/settings.json` | 自动合并非敏感键（模型、风格、字数、提示词、填写选项） |
-| 其中残留的明文 `ai_key` | 只提示，要求重新填写；不自动导入 |
-| `session.dpapi` / `ai_key.dpapi` | 只提示；不解密，要求重新登录/填写 |
-| `capture-state.json` | 不使用、不删除 |
+| `~/.campus_auth/session.txt` | 只检测；用户点击导入后才读取、校验、存钥匙串；不删文件 |
+| `~/.campus_auth/settings.json` | 合并非敏感键（仅新版设置不存在时合并一次） |
+| 其中明文 `ai_key` | 只提示，不自动导入 |
+| `session.dpapi` / `ai_key.dpapi` | 只提示，不解密 |
 
-## 6. 威胁模型
+## 6. 验证状态
 
-- 安全边界是当前操作系统用户；同机其他用户无法读取钥匙串条目。
-- 若当前用户会话已被恶意软件控制，本地加密无法替代系统安全。
-- 凭据不出现在：命令行参数、环境变量、settings.json、日志、事件、
-  前端持久化、崩溃报告。
-- 校园与 AI 请求均校验证书；AI 请求不携带任何校园凭据。
+代理核心（CONNECT 直通、qlit 域名解密转发、Cookie 捕获与校验门控）有
+自动化测试；CA 安装/移除与系统代理改写走真实系统命令，**尚未在真实微信
+登录环境中端到端验证**。首次使用时如捕获失败，请改用手动导入并把日志发给维护者。

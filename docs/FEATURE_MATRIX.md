@@ -12,7 +12,7 @@
 | 功能 | 旧 win | 旧 mac | V2 状态 | 平台差异 | 证据 |
 | --- | --- | --- | --- | --- | --- |
 | session 有效性探活 | ✔ | ✔ | **验证** | 无 | `campus/session.rs` 9 项单元测试；mock 集成测试 |
-| 自动抓取（mitmdump/系统代理/根证书） | ✔ | ✔ | **阻塞** | — | 不实现；`auth::capture_status` 返回 BLOCKED |
+| 自动抓取（本地代理/根证书/系统代理） | ✔ | ✔ | **实现（未做真实微信验证）** | 仅 Windows/macOS；只解密 pass.qlit.edu.cn，其余直通；结束后恢复并移除证书 | `auth/capture.rs`、`auth/proxy.rs`、`auth/platform_capture.rs`；隧道 mock 测试通过 |
 | 手动粘贴 JSESSIONID | ✘ | ✔ | **实现** | 无 | `AuthService::import_session` + 账号页 |
 | Cookie 格式归一化 | ✘ | ✔ | **验证** | 无 | `normalize_session_input` 单元测试 |
 | 导入前强制校验 | ✘ | 部分 | **实现** | 无 | 只有校验通过才写入安全存储 |

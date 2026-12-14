@@ -168,6 +168,7 @@ student JSESSIONID
 | `qlit://log` | `{ ts, level, message, target }` |
 | `qlit://task` | `{ task_id, kind, state, done, total, detail }` |
 | `qlit://fill-preview` | 待确认草稿（可编辑） |
+| `qlit://capture-result` | `{ captured, valid, detail, persisted }`（不含凭据） |
 | `qlit://fill-result` | `FillSummary { ok, fail, skip, total, days }` |
 | `qlit://update-progress` | `{ downloaded, total, phase }` |
 
@@ -216,7 +217,7 @@ student JSESSIONID
 
 | 范围 | 方式 | 当前结果 |
 | --- | --- | --- |
-| 纯函数（签名、日期、封套、AI 解析、脱敏、计划） | 单元测试 | 110 项通过 |
+| 纯函数（签名、日期、封套、AI 解析、脱敏、计划） | 单元测试 | 121 项通过 |
 | 鉴权链 / 记录解析 / 提交 / 重复提交 | wiremock 集成测试 | 11 项通过 |
 | AI Chat/Responses/模型/取消/超时 | wiremock 集成测试 | 同上 |
 | 前端工具与错误规范化 | Vitest | 7 项通过 |

@@ -8,7 +8,7 @@
 
 ## 功能
 
-- 账号：手动导入本人 `JSESSIONID`，导入前探活，保存到系统安全存储
+- 账号：自动抓取（Windows/macOS，本地代理仅解密学校域名）或手动导入本人 `JSESSIONID`，校验后保存到系统安全存储
 - 学期：读取学生、当前学期、好习惯类别与已填记录
 - 记录：日期范围、类别轮转/固定/子集、跳过周末、排除日期、覆盖已有记录
 - 素材：逐日或共享的真实活动素材；AI 只润色，不虚构
@@ -23,13 +23,13 @@
 | 项目 | 旧版 | V2 |
 | --- | --- | --- |
 | 运行时 | WinUI/.NET + Python + mitmproxy / Flet | 单一 Rust 二进制 + 系统 WebView |
-| 凭据获取 | MITM 拦截微信 OAuth | **手动导入**（合规原因，自动抓取已停用） |
+| 凭据获取 | mitmproxy 拦截微信 OAuth | **Rust 原生本地代理**（仅解密 pass.qlit.edu.cn，结束恢复并移除证书） |
 | 凭据存储 | DPAPI 文件 / 明文 session.txt | Credential Manager / Keychain / Secret Service |
 | 内容生成 | AI 失败时用模板虚构活动 | 无素材不出稿；AI 仅润色真实素材 |
 | 日志 | 自写面板 | tracing + 脱敏 + 文件轮转 |
 | 更新 | 自定义 JSON + SHA-256 | Tauri Updater + 签名 |
 
-自动抓取被停用的原因与替代方案见 [docs/AUTH_MIGRATION.md](docs/AUTH_MIGRATION.md)。
+自动抓取的边界、恢复机制与未验证项见 [docs/AUTH_MIGRATION.md](docs/AUTH_MIGRATION.md)。
 
 ## 开发环境
 
@@ -67,13 +67,13 @@ cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings &
 | --- | --- |
 | `cargo fmt --check` | 通过 |
 | `cargo clippy --all-targets -D warnings` | 通过 |
-| Rust 单元测试 | 110 项通过 |
+| Rust 单元测试 | 121 项通过 |
 | Rust 集成测试（wiremock） | 11 项通过 |
 | 前端 `vue-tsc --noEmit` | 通过 |
 | 前端 Vitest | 7 项通过 |
-| 可执行文件 | 约 7.1 MiB（`target/release/qlit-yangcheng-helper.exe`） |
-| NSIS 安装包 | 约 2.7 MiB |
-| MSI 安装包 | 约 3.6 MiB |
+| 可执行文件 | 约 7.6 MiB（`target/release/qlit-yangcheng-helper.exe`） |
+| NSIS 安装包 | 约 2.8 MiB |
+| MSI 安装包 | 约 3.8 MiB |
 
 
 Windows Release 已做启动冒烟（启动 7 秒无崩溃、日志正常写入）；六个页面在 mock IPC
@@ -120,7 +120,7 @@ scripts/             图标生成
   AI 协议与解析、取消/超时、重复提交识别、日志脱敏、设置读写、前端工具。
 - 已实现但需真实环境验证：真实账号提交、系统钥匙串持久化、AI 服务连通性、
   更新下载安装、窗口 UI 交互。
-- 阻塞：自动登录抓取（需要学校正式授权接口）；OTA 正式发布（需要维护者生成
+- 未验证：自动抓取的真实微信登录流程（Windows/macOS 代码已实现并有隧道测试，仍需真实环境确认）；OTA 正式发布（需要维护者生成
   minisign 密钥并配置 CI Secret，见 [docs/OTA_UPDATES.md](docs/OTA_UPDATES.md)）。
 - 未验证平台：macOS、Linux 需在对应机器构建与运行。
 
