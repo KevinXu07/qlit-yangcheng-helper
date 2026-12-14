@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import {
   NAlert,
   NButton,
@@ -55,6 +55,15 @@ const categoryOptions = computed(() =>
   (auth.snapshot?.categories ?? []).map((value) => ({ label: value, value })),
 );
 
+watch(
+  () => auth.snapshot?.categories,
+  (categories) => {
+    if (!previewCategory.value && categories?.length) {
+      previewCategory.value = categories[0];
+    }
+  },
+);
+
 onMounted(() => {
   const settings = app.settings;
   form.base = settings.ai_base;
@@ -72,6 +81,10 @@ onMounted(() => {
 async function save(): Promise<void> {
   if (form.xwjlMin > form.xwjlMax || form.zjfsMin > form.zjfsMax) {
     message.warning("最小字数不能大于最大字数");
+    return;
+  }
+  if (form.key.trim() && (!form.base.trim() || !form.model.trim())) {
+    message.warning("已填写 API Key 时，请同时填写 API Base 与模型");
     return;
   }
   saving.value = true;

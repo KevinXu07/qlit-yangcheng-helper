@@ -62,10 +62,36 @@ watch(
 );
 
 let dispose: (() => void) | null = null;
+let started = false;
 
-onMounted(async () => {
+async function start(): Promise<void> {
+  if (started) return;
+  started = true;
+  // 先绑定事件再拉历史数据，缩小日志/任务事件的丢失窗口。
+  // 重试时若已绑定则不重复绑定，避免同一事件被处理多次（如日志重复）。
+  if (!dispose) {
+    try {
+      dispose = await bindBackendEvents({
+        onLog: (event) => logs.add(event),
+        onTask: (event) => records.applyTask(event),
+        onFillPreview: (event) => records.enqueuePreview(event),
+        onFillResult: (summary) => {
+          records.setSummary(summary);
+          void auth.loadSnapshot().catch(() => undefined);
+        },
+        onUpdateProgress: (event) => app.setUpdateProgress(event),
+      });
+    } catch {
+      // 事件绑定失败只影响实时推送，历史数据仍可拉取；下次重试再尝试绑定。
+      dispose = null;
+    }
+  }
+
   await app.load();
-  if (!app.boot) return;
+  if (!app.boot) {
+    started = false;
+    return;
+  }
   auth.hydrate();
   auth.hydrateMigration();
   ai.hydrate();
@@ -75,16 +101,10 @@ onMounted(async () => {
     // 已有凭据时后台加载学期信息；失败只记录日志，不阻塞界面。
     void auth.loadSnapshot().catch(() => undefined);
   }
-  dispose = await bindBackendEvents({
-    onLog: (event) => logs.add(event),
-    onTask: (event) => records.applyTask(event),
-    onFillPreview: (event) => records.enqueuePreview(event),
-    onFillResult: (summary) => {
-      records.setSummary(summary);
-      void auth.loadSnapshot().catch(() => undefined);
-    },
-    onUpdateProgress: (event) => app.setUpdateProgress(event),
-  });
+}
+
+onMounted(() => {
+  void start();
 });
 
 onUnmounted(() => {
@@ -92,11 +112,7 @@ onUnmounted(() => {
 });
 
 async function retry(): Promise<void> {
-  await app.load();
-  if (app.boot) {
-    auth.hydrate();
-    ai.hydrate();
-  }
+  await start();
 }
 </script>
 

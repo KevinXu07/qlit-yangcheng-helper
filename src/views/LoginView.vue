@@ -102,7 +102,11 @@ async function importLegacy(): Promise<void> {
   }
 }
 
-const recentRecords = computed(() => (auth.snapshot?.records ?? []).slice(0, 6));
+const recentRecords = computed(() =>
+  [...(auth.snapshot?.records ?? [])]
+    .sort((a, b) => b.rq.localeCompare(a.rq))
+    .slice(0, 6),
+);
 </script>
 
 <template>

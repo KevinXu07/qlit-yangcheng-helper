@@ -201,7 +201,7 @@ async function startFill(): Promise<void> {
   }
   try {
     const result = await records.start(buildRequest());
-    message.info(`任务已开始，预计 ${result.total} 天`);
+    message.info(`任务已开始（日期范围 ${result.total} 天，已填日期将自动跳过）`);
   } catch (error) {
     message.error(errorText(error));
   }
@@ -217,6 +217,13 @@ async function stopFill(): Promise<void> {
 }
 
 async function resolvePreview(approved: boolean): Promise<void> {
+  if (
+    approved &&
+    (!previewText.xwjl.trim() || !previewText.zjfs.trim())
+  ) {
+    message.warning("行为记录与总结反思都不能为空，请补充内容或选择跳过");
+    return;
+  }
   try {
     const ok = await records.resolvePreview(
       approved,

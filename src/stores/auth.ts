@@ -46,7 +46,8 @@ export const useAuthStore = defineStore("auth", () => {
       lastResult.value = result;
       if (result.valid) {
         await refreshStatus();
-        await loadSnapshot();
+        // 快照加载失败（网络/鉴权链）不应让已成功的导入看起来失败。
+        await loadSnapshot().catch(() => undefined);
       }
       return result;
     } finally {
@@ -61,7 +62,8 @@ export const useAuthStore = defineStore("auth", () => {
       lastResult.value = result;
       if (result.valid) {
         await refreshStatus();
-        await loadSnapshot();
+        // 快照加载失败（网络/鉴权链）不应让已成功的导入看起来失败。
+        await loadSnapshot().catch(() => undefined);
       }
       return result;
     } finally {
