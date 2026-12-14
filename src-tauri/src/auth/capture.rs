@@ -245,7 +245,17 @@ async fn execute(
 
     let (tx, rx) = oneshot::channel::<String>();
     let proxy_token = token.child_token();
-    let proxy = MitmProxy::new(ca.issuer.clone(), tx, proxy_token.clone(), None)?;
+    let chain_proxy = platform_capture::original_proxy_url(&snapshot);
+    if let Some(proxy_url) = &chain_proxy {
+        tracing::info!(target: "capture", "上游链式代理：{}", proxy_url);
+    }
+    let proxy = MitmProxy::new(
+        ca.issuer.clone(),
+        tx,
+        proxy_token.clone(),
+        None,
+        chain_proxy,
+    )?;
     let proxy = Arc::new(proxy);
     let server = tokio::spawn(async move { proxy.serve(listener).await });
 

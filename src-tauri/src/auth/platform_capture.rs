@@ -56,6 +56,18 @@ pub fn supported() -> bool {
     cfg!(target_os = "windows") || cfg!(target_os = "macos")
 }
 
+/// 系统命令统一走无窗口启动（父进程是 GUI 时，子控制台进程默认会闪烁）。
+fn command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 fn check_status(output: &std::process::Output, what: &str) -> AppResult<()> {
     if output.status.success() {
         return Ok(());
@@ -81,7 +93,7 @@ fn check_status(output: &std::process::Output, what: &str) -> AppResult<()> {
 
 #[cfg(target_os = "windows")]
 fn reg_query(key: &str, name: &str) -> Option<RegValue> {
-    let output = Command::new("reg")
+    let output = command("reg")
         .args(["query", key, "/v", name])
         .output()
         .ok()?;
@@ -126,7 +138,7 @@ pub fn parse_reg_query_output(text: &str, wanted: &str) -> Option<RegValue> {
 fn reg_set(key: &str, value: &RegValue) -> AppResult<()> {
     match &value.data {
         None => {
-            let output = Command::new("reg")
+            let output = command("reg")
                 .args(["delete", key, "/v", &value.name, "/f"])
                 .output()
                 .map_err(AppError::from)?;
@@ -135,7 +147,7 @@ fn reg_set(key: &str, value: &RegValue) -> AppResult<()> {
             Ok(())
         }
         Some(data) => {
-            let output = Command::new("reg")
+            let output = command("reg")
                 .args([
                     "add",
                     key,
@@ -168,7 +180,7 @@ fn set_user_env(name: &str, value: Option<&str>) -> AppResult<()> {
             name.replace('\'', "''")
         ),
     };
-    let output = Command::new("powershell.exe")
+    let output = command("powershell.exe")
         .args([
             "-NoLogo",
             "-NoProfile",
@@ -183,8 +195,9 @@ fn set_user_env(name: &str, value: Option<&str>) -> AppResult<()> {
 
 /// 把 `--proxy-server=...` 从浏览器参数串中替换为指定代理，其余参数原样保留。
 pub fn merge_webview2_proxy_arg(existing: &str, proxy: &str) -> String {
-    let mut tokens: Vec<String> = Vec::new();
-    let mut iter = existing.split_whitespace().peekable();
+    let tokens = split_browser_args(existing);
+    let mut kept: Vec<String> = Vec::new();
+    let mut iter = tokens.into_iter().peekable();
     while let Some(token) = iter.next() {
         if token.starts_with("--proxy-server=") {
             continue;
@@ -193,10 +206,35 @@ pub fn merge_webview2_proxy_arg(existing: &str, proxy: &str) -> String {
             let _ = iter.next();
             continue;
         }
-        tokens.push(token.to_string());
+        kept.push(token);
     }
-    tokens.push(format!("--proxy-server={}", proxy));
-    tokens.join(" ")
+    kept.push(format!("--proxy-server={}", proxy));
+    kept.join(" ")
+}
+
+/// 按空白切分浏览器参数，双引号内的空白不切分；引号保留在 token 内。
+fn split_browser_args(input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    for ch in input.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                current.push(ch);
+            }
+            ' ' | '\t' if !in_quotes => {
+                if !current.is_empty() {
+                    out.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
 }
 
 #[cfg(target_os = "windows")]
@@ -272,7 +310,7 @@ pub fn windows_restore(snapshot: &PlatformSnapshot) -> AppResult<()> {
 
 #[cfg(target_os = "windows")]
 pub fn install_ca(pem_path: &Path) -> AppResult<()> {
-    let output = Command::new("certutil")
+    let output = command("certutil")
         .args(["-addstore", "-f", "Root", &pem_path.display().to_string()])
         .output()
         .map_err(AppError::from)?;
@@ -283,7 +321,7 @@ pub fn install_ca(pem_path: &Path) -> AppResult<()> {
 pub fn remove_ca() -> AppResult<()> {
     // 先按序列号删，失败再按名称删；都失败也视为已清理（best effort，调用方记日志）。
     for key in [CA_SERIAL_HEX, CA_CN] {
-        let output = Command::new("certutil")
+        let output = command("certutil")
             .args(["-delstore", "Root", key])
             .output()
             .map_err(AppError::from)?;
@@ -362,7 +400,7 @@ pub fn parse_default_interface(text: &str) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn networksetup(args: &[&str]) -> AppResult<String> {
-    let output = Command::new("networksetup")
+    let output = command("networksetup")
         .args(args)
         .output()
         .map_err(AppError::from)?;
@@ -379,7 +417,7 @@ fn networksetup(args: &[&str]) -> AppResult<String> {
         "do shell script \"{}\" with administrator privileges",
         shell_cmd.replace('\\', "\\\\").replace('"', "\\\"")
     );
-    let output2 = Command::new("osascript")
+    let output2 = command("osascript")
         .args(["-e", &osa])
         .output()
         .map_err(AppError::from)?;
@@ -406,10 +444,7 @@ fn shell_quote(arg: &str) -> String {
 fn mac_active_service() -> AppResult<String> {
     let order_text = networksetup(&["-listnetworkserviceorder"])?;
     let services = parse_mac_service_order(&order_text);
-    if let Ok(route) = Command::new("route")
-        .args(["-n", "get", "default"])
-        .output()
-    {
+    if let Ok(route) = command("route").args(["-n", "get", "default"]).output() {
         if let Some(iface) = parse_default_interface(&String::from_utf8_lossy(&route.stdout)) {
             if let Some((name, _)) = services.iter().find(|(_, device)| device == &iface) {
                 return Ok(name.clone());
@@ -499,7 +534,7 @@ pub fn macos_restore(snapshot: &PlatformSnapshot) -> AppResult<()> {
 
 #[cfg(target_os = "macos")]
 fn login_keychain() -> AppResult<String> {
-    let output = Command::new("security")
+    let output = command("security")
         .args(["default-keychain", "-d", "user"])
         .output()
         .map_err(AppError::from)?;
@@ -510,7 +545,7 @@ fn login_keychain() -> AppResult<String> {
 #[cfg(target_os = "macos")]
 pub fn install_ca(pem_path: &Path) -> AppResult<()> {
     let keychain = login_keychain()?;
-    let output = Command::new("security")
+    let output = command("security")
         .args([
             "add-trusted-cert",
             "-d",
@@ -528,7 +563,7 @@ pub fn install_ca(pem_path: &Path) -> AppResult<()> {
 #[cfg(target_os = "macos")]
 pub fn remove_ca() -> AppResult<()> {
     let keychain = login_keychain()?;
-    let _ = Command::new("security")
+    let _ = command("security")
         .args(["delete-certificate", "-c", CA_CN, &keychain])
         .output()
         .map_err(AppError::from)?;
@@ -588,6 +623,73 @@ pub fn restore(snapshot: &PlatformSnapshot) -> AppResult<()> {
         let _ = snapshot;
         Ok(())
     }
+}
+
+/// 从快照推导用户原先的系统代理地址（供代理链式转发）。
+/// 没有原代理时返回 None（直连）。Windows 的 ProxyServer 可能是
+/// `127.0.0.1:10808` 或 `http=...;https=...` 形式。
+pub fn original_proxy_url(snapshot: &PlatformSnapshot) -> Option<String> {
+    if let Some(values) = &snapshot.windows_internet {
+        let enabled = values.iter().any(|v| {
+            v.name.eq_ignore_ascii_case("ProxyEnable")
+                && matches!(v.data.as_deref(), Some("0x1") | Some("1"))
+        });
+        if enabled {
+            if let Some(server) = values
+                .iter()
+                .find(|v| v.name.eq_ignore_ascii_case("ProxyServer"))
+                .and_then(|v| v.data.as_deref())
+            {
+                return parse_windows_proxy_server(server);
+            }
+        }
+    }
+    if let Some(mac) = &snapshot.macos {
+        for info in [&mac.secure, &mac.web].into_iter().flatten() {
+            if info.enabled {
+                if let (Some(server), Some(port)) = (&info.server, info.port) {
+                    return Some(format!("http://{}:{}", server, port));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 解析 Windows `ProxyServer` 值，返回 `http://host:port` 形式。
+pub fn parse_windows_proxy_server(value: &str) -> Option<String> {
+    let mut bare: Option<String> = None;
+    let mut http_entry: Option<String> = None;
+    for part in value.split(';') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (scheme, hostport) = match part.split_once('=') {
+            Some((scheme, rest)) => (scheme.trim().to_ascii_lowercase(), rest.trim()),
+            None => (String::new(), part),
+        };
+        let hostport = hostport
+            .strip_prefix("http://")
+            .or_else(|| hostport.strip_prefix("https://"))
+            .unwrap_or(hostport)
+            .trim()
+            .to_string();
+        // 必须是 host:port 形式。
+        let valid = hostport
+            .rsplit_once(':')
+            .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+        if !valid {
+            continue;
+        }
+        match scheme.as_str() {
+            "https" => return Some(format!("http://{}", hostport)),
+            "http" => http_entry = Some(format!("http://{}", hostport)),
+            "" => bare = Some(format!("http://{}", hostport)),
+            _ => {}
+        }
+    }
+    http_entry.or(bare)
 }
 
 /// 安装 CA 到当前用户信任库。pem_path 为 PEM 编码的 CA 证书。
@@ -687,6 +789,24 @@ mod tests {
             merge_webview2_proxy_arg("", "http://127.0.0.1:18888"),
             "--proxy-server=http://127.0.0.1:18888"
         );
+    }
+
+    #[test]
+    fn parses_windows_proxy_server_forms() {
+        assert_eq!(
+            parse_windows_proxy_server("127.0.0.1:10808").as_deref(),
+            Some("http://127.0.0.1:10808")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:10808;https=127.0.0.1:10809").as_deref(),
+            Some("http://127.0.0.1:10809")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=http://127.0.0.1:10808").as_deref(),
+            Some("http://127.0.0.1:10808")
+        );
+        assert_eq!(parse_windows_proxy_server(""), None);
+        assert_eq!(parse_windows_proxy_server("nocolon"), None);
     }
 
     #[test]

@@ -46,6 +46,8 @@ pub struct MitmProxy {
     validate: CandidateValidator,
     token: CancellationToken,
     upstream_base: Option<String>,
+    /// 用户原先的系统代理（链式转发用），如 http://127.0.0.1:10808。
+    chain_proxy: Option<String>,
     upstream: reqwest::Client,
     leaf_cache: Arc<TokioMutex<HashMap<String, LeafPair>>>,
 }
@@ -56,13 +58,25 @@ impl MitmProxy {
         captured: oneshot::Sender<String>,
         token: CancellationToken,
         upstream_base: Option<String>,
+        chain_proxy: Option<String>,
     ) -> AppResult<Self> {
-        let upstream = reqwest::Client::builder()
-            .no_proxy()
+        let mut builder = reqwest::Client::builder()
             .use_rustls_tls()
-            .timeout(Duration::from_secs(30))
-            .connect_timeout(Duration::from_secs(10))
-            .build()?;
+            // 不设总超时：流式响应可能长于 30 秒，由空闲超时与取消令牌控制。
+            .connect_timeout(Duration::from_secs(10));
+        match &chain_proxy {
+            Some(url) => {
+                // 链回用户原先的系统代理（例如本机 10808），否则直连会被防火墙拦。
+                let proxy = reqwest::Proxy::all(url.as_str()).map_err(|e| {
+                    AppError::new(ErrorCode::Internal, format!("原系统代理不可用：{}", e))
+                })?;
+                builder = builder.proxy(proxy);
+            }
+            None => {
+                builder = builder.no_proxy();
+            }
+        }
+        let upstream = builder.build()?;
         Ok(Self {
             issuer,
             captured: Arc::new(StdMutex::new(Some(captured))),
@@ -71,6 +85,7 @@ impl MitmProxy {
             }),
             token,
             upstream_base,
+            chain_proxy,
             upstream,
             leaf_cache: Arc::new(TokioMutex::new(HashMap::new())),
         })
@@ -154,9 +169,53 @@ impl MitmProxy {
         host: &str,
         port: u16,
     ) -> AppResult<()> {
-        let mut upstream =
-            match tokio::time::timeout(Duration::from_secs(10), TcpStream::connect((host, port)))
+        // 有原代理时先链到原代理再 CONNECT（用户网络可能只能通过它出网），否则直连。
+        let chain = self.chain_proxy.as_deref().and_then(parse_proxy_endpoint);
+        let mut upstream = match chain {
+            Some((chain_host, chain_port)) => {
+                let mut stream = match tokio::time::timeout(
+                    Duration::from_secs(10),
+                    TcpStream::connect((chain_host.as_str(), chain_port)),
+                )
                 .await
+                {
+                    Ok(Ok(stream)) => stream,
+                    _ => {
+                        let _ = client
+                            .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                            .await;
+                        return Ok(());
+                    }
+                };
+                let request = format!(
+                    "CONNECT {}:{} HTTP/1.1\r\nHost: {}:{}\r\n\r\n",
+                    host, port, host, port
+                );
+                if stream.write_all(request.as_bytes()).await.is_err() {
+                    return Ok(());
+                }
+                match read_head(&mut stream, MAX_HEAD_BYTES).await {
+                    Ok(Some((head, rest))) => {
+                        let text = String::from_utf8_lossy(&head);
+                        if !text.contains(" 200") {
+                            let _ = client
+                                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                            return Ok(());
+                        }
+                        if !rest.is_empty() {
+                            client.write_all(&rest).await?;
+                        }
+                    }
+                    _ => return Ok(()),
+                }
+                stream
+            }
+            None => match tokio::time::timeout(
+                Duration::from_secs(10),
+                TcpStream::connect((host, port)),
+            )
+            .await
             {
                 Ok(Ok(stream)) => stream,
                 _ => {
@@ -165,7 +224,8 @@ impl MitmProxy {
                         .await;
                     return Ok(());
                 }
-            };
+            },
+        };
         client
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .await?;
@@ -184,6 +244,9 @@ impl MitmProxy {
             AppError::new(ErrorCode::Internal, format!("生成叶证书参数失败：{}", e))
         })?;
         params.use_authority_key_identifier_extension = true;
+        let now = time::OffsetDateTime::now_utc();
+        params.not_before = now.checked_sub(time::Duration::days(1)).unwrap_or(now);
+        params.not_after = now.checked_add(time::Duration::days(825)).unwrap_or(now);
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         let key = KeyPair::generate().map_err(|e| {
@@ -198,6 +261,82 @@ impl MitmProxy {
             .await
             .insert(host.to_string(), pair.clone());
         Ok(pair)
+    }
+
+    /// 流式回写上游响应：HTTP/1.1 用 chunked 边收边发，长响应/流式不再整包缓冲；
+    /// HTTP/1.0 与无体状态码走定长缓冲。
+    async fn write_response<S>(
+        &self,
+        conn: &mut BufferedConn<'_, S>,
+        request: &ParsedRequest,
+        mut start: ResponseStart,
+    ) -> AppResult<()>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        let no_body = request.method.eq_ignore_ascii_case("HEAD")
+            || start.status == 204
+            || start.status == 304
+            || (100..200).contains(&start.status);
+        let use_chunked = !no_body && !request.version.eq_ignore_ascii_case("HTTP/1.0");
+
+        conn.stream
+            .write_all(&response_head(&start, use_chunked))
+            .await?;
+
+        if no_body {
+            let _ = conn.stream.flush().await;
+            return Ok(());
+        }
+
+        if use_chunked {
+            loop {
+                let next = tokio::select! {
+                    _ = self.token.cancelled() => None,
+                    chunk = start.response.chunk() => chunk.unwrap_or_default()
+                };
+                let Some(data) = next else {
+                    // 上游中断：发终止块后关连接（响应已部分写出，无法再补状态行）。
+                    let _ = conn.stream.write_all(b"0\r\n\r\n").await;
+                    break;
+                };
+                if data.is_empty() {
+                    continue;
+                }
+                conn.stream
+                    .write_all(format!("{:x}\r\n", data.len()).as_bytes())
+                    .await?;
+                conn.stream.write_all(&data).await?;
+                conn.stream.write_all(b"\r\n").await?;
+                conn.stream.flush().await?;
+            }
+            let _ = conn.stream.write_all(b"0\r\n\r\n").await;
+        } else {
+            let mut body: Vec<u8> = Vec::new();
+            while let Some(data) = start.response.chunk().await? {
+                if body.len() + data.len() > MAX_RESPONSE_BODY {
+                    return Err(AppError::new(
+                        ErrorCode::Internal,
+                        "上游响应过大，已中止转发",
+                    ));
+                }
+                body.extend_from_slice(&data);
+            }
+            let rendered = render_response(&ForwardedResponse {
+                status: start.status,
+                reason: start.reason.clone(),
+                headers: start.headers.clone(),
+                body,
+            });
+            // response_head 已写过一次定长头，这里直接写体（render_response 含头会重复）。
+            // 因此 1.0 路径改为只写体：截取第二个 CRLF 之后的部分。
+            let split = find_double_crlf(&rendered).map(|pos| pos + 4).unwrap_or(0);
+            conn.stream
+                .write_all(&rendered[split.min(rendered.len())..])
+                .await?;
+        }
+        conn.stream.flush().await?;
+        Ok(())
     }
 
     async fn handle_tls_requests<S>(&self, stream: &mut S) -> AppResult<()>
@@ -222,14 +361,16 @@ impl MitmProxy {
             }) || request.version.eq_ignore_ascii_case("HTTP/1.0");
             let candidate = extract_jsessionid(&request);
 
-            let forwarded = self.forward(&request).await;
+            let forwarded = self.forward_start(&request).await;
             match forwarded {
-                Ok(response) => {
-                    let rendered = render_response(&response);
-                    if conn.stream.write_all(&rendered).await.is_err() {
+                Ok(start) => {
+                    if self
+                        .write_response(&mut conn, &request, start)
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
-                    let _ = conn.stream.flush().await;
                 }
                 Err(_) => {
                     let _ = conn
@@ -264,7 +405,7 @@ impl MitmProxy {
         Ok(())
     }
 
-    async fn forward(&self, request: &ParsedRequest) -> AppResult<ForwardedResponse> {
+    async fn forward_start(&self, request: &ParsedRequest) -> AppResult<ResponseStart> {
         let base = self
             .upstream_base
             .clone()
@@ -309,22 +450,11 @@ impl MitmProxy {
                     .map(|v| (name.to_string(), v.to_string()))
             })
             .collect();
-        let mut body: Vec<u8> = Vec::new();
-        let mut response = response;
-        while let Some(chunk) = response.chunk().await? {
-            if body.len() + chunk.len() > MAX_RESPONSE_BODY {
-                return Err(AppError::new(
-                    ErrorCode::Internal,
-                    "上游响应过大，已中止转发",
-                ));
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Ok(ForwardedResponse {
+        Ok(ResponseStart {
             status: status.as_u16(),
             reason: status.canonical_reason().unwrap_or("").to_string(),
             headers,
-            body,
+            response,
         })
     }
 }
@@ -444,11 +574,53 @@ fn is_forward_excluded_header(name: &str) -> bool {
     )
 }
 
+pub struct ResponseStart {
+    pub status: u16,
+    pub reason: String,
+    pub headers: Vec<(String, String)>,
+    pub response: reqwest::Response,
+}
+
 pub struct ForwardedResponse {
     pub status: u16,
     pub reason: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+/// 把上游响应头写给下游（不含按长度/分块的编码头）。
+fn response_head(start: &ResponseStart, chunked: bool) -> Vec<u8> {
+    let mut out = format!(
+        "HTTP/1.1 {} {}\r\n",
+        start.status,
+        if start.reason.is_empty() {
+            "OK"
+        } else {
+            &start.reason
+        }
+    )
+    .into_bytes();
+    if chunked {
+        out.extend_from_slice(b"Transfer-Encoding: chunked\r\n");
+    }
+    for (name, value) in &start.headers {
+        let lower = name.to_ascii_lowercase();
+        if lower == "content-length" || lower == "transfer-encoding" || lower == "connection" {
+            continue;
+        }
+        out.extend_from_slice(format!("{}: {}\r\n", name, value).as_bytes());
+    }
+    if !chunked {
+        let length = start
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .map(|(_, value)| value.trim().to_string())
+            .unwrap_or_else(|| "0".to_string());
+        out.extend_from_slice(format!("Content-Length: {}\r\n", length).as_bytes());
+    }
+    out.extend_from_slice(b"\r\n");
+    out
 }
 
 fn render_response(response: &ForwardedResponse) -> Vec<u8> {
@@ -494,6 +666,71 @@ where
         Ok(true)
     }
 
+    async fn read_line(&mut self) -> AppResult<Option<Vec<u8>>> {
+        loop {
+            if let Some(pos) = self.buf.windows(2).position(|w| w == b"\r\n") {
+                let line = self.buf[..pos].to_vec();
+                self.buf.drain(..pos + 2);
+                return Ok(Some(line));
+            }
+            if self.buf.len() > MAX_HEAD_BYTES {
+                return Ok(None);
+            }
+            if !self.fill().await? {
+                return Ok(None);
+            }
+        }
+    }
+
+    async fn read_exact_into(&mut self, out: &mut Vec<u8>, count: usize) -> AppResult<()> {
+        while out.len() < count {
+            if !self.buf.is_empty() {
+                let take = (count - out.len()).min(self.buf.len());
+                out.extend_from_slice(&self.buf[..take]);
+                self.buf.drain(..take);
+                continue;
+            }
+            if !self.fill().await? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    async fn read_chunked_body(&mut self) -> AppResult<Vec<u8>> {
+        let mut body: Vec<u8> = Vec::new();
+        loop {
+            let Some(line) = self.read_line().await? else {
+                break;
+            };
+            let size_text = String::from_utf8_lossy(&line);
+            let size_hex = size_text.split(';').next().unwrap_or("").trim();
+            let Ok(size) = usize::from_str_radix(size_hex, 16) else {
+                return Err(AppError::new(ErrorCode::Internal, "分块请求格式错误"));
+            };
+            if size == 0 {
+                // 消费 trailer 行直到空行。
+                loop {
+                    match self.read_line().await? {
+                        Some(line) if line.is_empty() => break,
+                        Some(_) => continue,
+                        None => break,
+                    }
+                }
+                break;
+            }
+            if body.len() + size > MAX_REQUEST_BODY {
+                return Err(AppError::new(ErrorCode::Internal, "请求体过大，已中止"));
+            }
+            let target_len = body.len() + size;
+            self.read_exact_into(&mut body, target_len).await?;
+            // 每块数据后跟 CRLF。
+            let mut crlf: Vec<u8> = Vec::new();
+            self.read_exact_into(&mut crlf, 2).await?;
+        }
+        Ok(body)
+    }
+
     async fn read_request(&mut self) -> AppResult<Option<ParsedRequest>> {
         let head = loop {
             if let Some(pos) = find_double_crlf(&self.buf) {
@@ -513,11 +750,26 @@ where
         let Some(mut request) = parse_request_head(&head) else {
             return Ok(None);
         };
-        if request.headers.iter().any(|(k, v)| {
-            k.eq_ignore_ascii_case("transfer-encoding") && v.to_lowercase().contains("chunked")
-        }) {
-            return Err(AppError::new(ErrorCode::Internal, "不支持分块传输请求"));
+
+        // Expect: 100-continue 时先回 100，客户端才会发体；不回会互相等待超时。
+        let expects_continue = request.headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("expect") && v.to_lowercase().contains("100-continue")
+        });
+        if expects_continue {
+            self.stream
+                .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                .await?;
+            self.stream.flush().await?;
         }
+
+        let is_chunked = request.headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("transfer-encoding") && v.to_lowercase().contains("chunked")
+        });
+        if is_chunked {
+            request.body = self.read_chunked_body().await?;
+            return Ok(Some(request));
+        }
+
         let content_length: usize = request
             .headers
             .iter()
@@ -596,6 +848,14 @@ where
     }
 }
 
+/// 从代理 URL 里取出 (host, port) 用于链式 CONNECT。
+pub fn parse_proxy_endpoint(url: &str) -> Option<(String, u16)> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_string();
+    let port = parsed.port_or_known_default()?;
+    Some((host, port))
+}
+
 /// 选择一个空闲端口（先绑定再释放，存在极小竞态窗口，本地代理可接受）。
 pub async fn pick_port() -> AppResult<u16> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -607,6 +867,63 @@ pub async fn pick_port() -> AppResult<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reads_chunked_request_body() {
+        let (mut client, server) = tokio::io::duplex(16384);
+        client
+            .write_all(
+                b"POST /submit HTTP/1.1\r\nHost: pass.qlit.edu.cn\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut server = server;
+        let mut conn = BufferedConn {
+            stream: &mut server,
+            buf: Vec::new(),
+        };
+        let request = conn.read_request().await.unwrap().expect("request");
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.body, b"hello world");
+    }
+
+    #[tokio::test]
+    async fn responds_100_continue_before_reading_body() {
+        let (mut client, server) = tokio::io::duplex(16384);
+        let mut server = server;
+        let writer = tokio::spawn(async move {
+            client
+                .write_all(
+                    b"POST /submit HTTP/1.1\r\nHost: pass.qlit.edu.cn\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            // 等 100 Continue 再发体（与真实客户端行为一致）。
+            let mut buf = vec![0u8; 64];
+            let mut got = Vec::new();
+            while !got.ends_with(b"\r\n\r\n") {
+                let n = client.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&buf[..n]);
+            }
+            assert!(String::from_utf8_lossy(&got).contains("100 Continue"));
+            client.write_all(b"body").await.unwrap();
+            client
+        });
+        let mut conn = BufferedConn {
+            stream: &mut server,
+            buf: Vec::new(),
+        };
+        let request = tokio::time::timeout(Duration::from_secs(5), conn.read_request())
+            .await
+            .expect("不应超时")
+            .unwrap()
+            .expect("request");
+        assert_eq!(request.body, b"body");
+        let _ = writer.await.unwrap();
+    }
 
     #[test]
     fn parses_connect_authority() {
@@ -704,6 +1021,7 @@ mod tests {
                 tx,
                 token.clone(),
                 Some(format!("http://127.0.0.1:{}", upstream_port)),
+                None,
             )
             .unwrap()
             .with_validator(Arc::new(|_cookie: String| {
