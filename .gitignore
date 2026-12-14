@@ -1,0 +1,25 @@
+# 依赖与构建产物
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# 本地环境与签名材料
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+.tauri/
+
+# 日志与临时文件
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.vscode/*
+!.vscode/extensions.json
+.idea/
