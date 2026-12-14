@@ -34,7 +34,7 @@
 2. **请求头**：`Authorization: <长JWT>`、`Access: <Bearer …>`、
    `Cookie: JSESSIONID=<养成域>; HHMM=18`、`Origin: https://pass.qlit.edu.cn`。
 3. **封套**：`{"success","message"}`；`message` 可能是 JSON 字符串，需二次解析。
-4. **轮转**：`rotation[date_ordinal % len]`（Rust：`num_days_from_ce()+1`）。
+4. **轮转**：`rotation[date_ordinal % len]`（Rust：`num_days_from_ce()`）。
 5. **覆盖**：存在记录 ID 时调用 update，否则 submit。
 6. **探活**：不跟随重定向；登录跳转/401/403/`call 110`/无短 JWT 均判过期。
 7. **AI 端点**：显式端点直用；根域优先 `/v1`；其他路径直拼；

@@ -67,13 +67,13 @@ cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings &
 | --- | --- |
 | `cargo fmt --check` | 通过 |
 | `cargo clippy --all-targets -D warnings` | 通过 |
-| Rust 单元测试 | 101 项通过 |
-| Rust 集成测试（wiremock） | 10 项通过 |
+| Rust 单元测试 | 110 项通过 |
+| Rust 集成测试（wiremock） | 11 项通过 |
 | 前端 `vue-tsc --noEmit` | 通过 |
 | 前端 Vitest | 7 项通过 |
-| 可执行文件 | 约 7.3 MiB（`target/release/qlit-yangcheng-helper.exe`） |
-| NSIS 安装包 | 约 2.8 MiB |
-| MSI 安装包 | 约 3.7 MiB |
+| 可执行文件 | 约 7.1 MiB（`target/release/qlit-yangcheng-helper.exe`） |
+| NSIS 安装包 | 约 2.7 MiB |
+| MSI 安装包 | 约 3.6 MiB |
 
 
 Windows Release 已做启动冒烟（启动 7 秒无崩溃、日志正常写入）；六个页面在 mock IPC
