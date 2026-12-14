@@ -67,7 +67,7 @@ cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings &
 | --- | --- |
 | `cargo fmt --check` | 通过 |
 | `cargo clippy --all-targets -D warnings` | 通过 |
-| Rust 单元测试 | 121 项通过 |
+| Rust 单元测试 | 124 项通过 |
 | Rust 集成测试（wiremock） | 11 项通过 |
 | 前端 `vue-tsc --noEmit` | 通过 |
 | 前端 Vitest | 7 项通过 |
