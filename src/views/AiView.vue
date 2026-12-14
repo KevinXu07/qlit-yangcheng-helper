@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import {
-  NAlert,
   NButton,
   NDatePicker,
   NInput,
   NInputNumber,
   NSelect,
   NSwitch,
-  NTag,
   useMessage,
 } from "naive-ui";
 
@@ -187,206 +185,203 @@ const modelOptions = computed(() =>
 
 <template>
   <div class="page">
-    <PageHeader
-      title="AI 设置"
-      description="兼容 OpenAI Chat Completions、Responses API 及常见兼容服务。AI 只用于润色真实素材。"
-    >
+    <PageHeader title="AI 设置">
       <template #actions>
         <n-button size="small" :loading="ai.testing" @click="test">测试连接</n-button>
         <n-button size="small" type="primary" :loading="saving" @click="save">
-          保存配置
+          保存
         </n-button>
       </template>
     </PageHeader>
 
-    <SectionBlock
-      title="服务配置"
-      hint="API Base 需使用 HTTPS；本机调试允许 http://localhost。Key 默认保存到系统安全存储。"
-    >
-      <div class="grid-2">
-        <div>
-          <span class="field-label">API Base</span>
+    <SectionBlock title="服务">
+      <div class="set-row">
+        <span class="set-label">API Base</span>
+        <div class="set-control">
           <n-input
             v-model:value="form.base"
             placeholder="https://api.openai.com/v1"
             :input-props="{ autocomplete: 'off' }"
           />
         </div>
-        <div>
-          <span class="field-label">模型</span>
-          <div class="row">
-            <n-select
-              v-model:value="form.model"
-              filterable
-              tag
-              :options="modelOptions"
-              placeholder="例如 gpt-4o-mini / glm-4-flash"
-              class="grow"
-            />
-            <n-button :loading="ai.loadingModels" @click="fetchModels">获取列表</n-button>
-          </div>
+        <span class="set-note">须为 HTTPS；本机调试可用 http://localhost。</span>
+      </div>
+
+      <div class="set-row">
+        <span class="set-label">模型</span>
+        <div class="set-control row">
+          <n-select
+            v-model:value="form.model"
+            filterable
+            tag
+            :options="modelOptions"
+            placeholder="gpt-4o-mini"
+            class="grow"
+          />
+          <n-button :loading="ai.loadingModels" @click="fetchModels">获取列表</n-button>
         </div>
-        <div>
-          <span class="field-label">API Key</span>
+      </div>
+
+      <div class="set-row">
+        <span class="set-label">API Key</span>
+        <div class="set-control">
           <n-input
             v-model:value="form.key"
             type="password"
             show-password-on="click"
             :placeholder="
               ai.keyStatus.stored
-                ? `已保存：${ai.keyStatus.masked ?? ''}（留空则不修改）`
+                ? `已保存 ${ai.keyStatus.masked ?? ''}，留空不改`
                 : '粘贴 API Key'
             "
             :input-props="{ autocomplete: 'new-password' }"
           />
         </div>
-        <div>
-          <span class="field-label">内容风格</span>
+      </div>
+
+      <div class="set-row align-center">
+        <span class="set-label">记住密钥</span>
+        <div class="set-control row">
+          <n-switch v-model:value="form.remember" size="small" />
+          <span class="muted">
+            {{ ai.keyStatus.backend || app.boot?.secure_store }}
+          </span>
+          <span v-if="ai.keyStatus.stored" class="muted">
+            · {{ ai.keyStatus.persisted ? "已持久化" : "仅本次运行" }}
+          </span>
+          <span class="grow" />
+          <n-button v-if="ai.keyStatus.stored" size="tiny" quaternary @click="clearKey">
+            清除
+          </n-button>
+        </div>
+      </div>
+
+      <div class="set-row">
+        <span class="set-label">风格</span>
+        <div class="set-control" style="max-width: 220px">
           <n-select v-model:value="form.style" :options="styleOptions" />
         </div>
       </div>
 
-      <div class="row mt-12">
-        <n-switch v-model:value="form.remember" size="small" />
-        <span class="soft">记住 API Key（写入 {{ ai.keyStatus.backend || app.boot?.secure_store }}）</span>
-        <span v-if="ai.keyStatus.stored" class="muted">
-          {{ ai.keyStatus.persisted ? "已持久化" : "仅本次运行" }}
-        </span>
-        <div class="grow" />
-        <n-button v-if="ai.keyStatus.stored" size="tiny" quaternary @click="clearKey">
-          清除已保存的 Key
-        </n-button>
-      </div>
-
-      <div class="grid-2 mt-16">
-        <div>
-          <span class="field-label">行为记录字数范围</span>
-          <div class="row">
-            <n-input-number v-model:value="form.xwjlMin" :min="1" :max="2000" style="width: 120px" />
-            <span class="muted">—</span>
-            <n-input-number v-model:value="form.xwjlMax" :min="1" :max="2000" style="width: 120px" />
-          </div>
-        </div>
-        <div>
-          <span class="field-label">总结反思字数范围</span>
-          <div class="row">
-            <n-input-number v-model:value="form.zjfsMin" :min="1" :max="2000" style="width: 120px" />
-            <span class="muted">—</span>
-            <n-input-number v-model:value="form.zjfsMax" :min="1" :max="2000" style="width: 120px" />
-          </div>
+      <div class="set-row align-center">
+        <span class="set-label">行为记录字数</span>
+        <div class="set-control row">
+          <n-input-number v-model:value="form.xwjlMin" :min="1" :max="2000" style="width: 120px" />
+          <span class="muted">至</span>
+          <n-input-number v-model:value="form.xwjlMax" :min="1" :max="2000" style="width: 120px" />
         </div>
       </div>
 
-      <div class="mt-16">
-        <span class="field-label">自定义提示词（留空使用内置模板）</span>
-        <n-input
-          v-model:value="form.prompt"
-          type="textarea"
-          :autosize="{ minRows: 5, maxRows: 14 }"
-          placeholder="可用占位符：{category} {rq} {style} {material} {reflection} {xwjl_min} {xwjl_max} {zjfs_min} {zjfs_max}"
-        />
-        <div class="muted mt-8">
-          内置模板已包含“不得虚构”的约束；自定义模板若缺少素材占位符，应用会自动补上素材块与真实性约束。
+      <div class="set-row align-center">
+        <span class="set-label">总结反思字数</span>
+        <div class="set-control row">
+          <n-input-number v-model:value="form.zjfsMin" :min="1" :max="2000" style="width: 120px" />
+          <span class="muted">至</span>
+          <n-input-number v-model:value="form.zjfsMax" :min="1" :max="2000" style="width: 120px" />
         </div>
       </div>
 
-      <div v-if="ai.testResult" class="notice mt-16" :class="ai.testResult.connected ? 'ok' : 'warn'">
+      <div class="set-row">
+        <span class="set-label">提示词</span>
+        <div class="set-control">
+          <n-input
+            v-model:value="form.prompt"
+            type="textarea"
+            :autosize="{ minRows: 5, maxRows: 14 }"
+            placeholder="留空用内置模板。占位符：{category} {rq} {style} {material} {reflection}"
+          />
+        </div>
+        <span class="set-note">自定义模板缺少素材占位符时会自动补上，并附加真实性约束。</span>
+      </div>
+
+      <p v-if="ai.testResult" class="note mt-16" :class="ai.testResult.connected ? 'ok' : 'warn'">
         {{ ai.testResult.detail }}
-      </div>
+      </p>
     </SectionBlock>
 
-    <SectionBlock
-      title="生成预览"
-      hint="预览不会提交到校园系统；可用来检查模型输出风格与字数。"
-    >
-      <div class="grid-2">
-        <div>
-          <span class="field-label">日期</span>
+    <SectionBlock title="预览">
+      <div class="set-row align-center">
+        <span class="set-label">日期</span>
+        <div class="set-control" style="max-width: 220px">
           <n-date-picker v-model:value="previewDate" type="date" style="width: 100%" />
         </div>
-        <div>
-          <span class="field-label">类别</span>
+      </div>
+      <div class="set-row">
+        <span class="set-label">类别</span>
+        <div class="set-control" style="max-width: 320px">
           <n-select
             v-model:value="previewCategory"
             filterable
             tag
             :options="categoryOptions"
-            placeholder="选择或输入类别"
+            placeholder="选择或输入"
           />
         </div>
-      </div>
-      <div class="grid-2 mt-12">
-        <div>
-          <span class="field-label">真实活动素材</span>
-          <n-input
-            v-model:value="previewMaterial"
-            type="textarea"
-            :autosize="{ minRows: 4, maxRows: 10 }"
-            placeholder="只写真实发生的事"
-          />
-        </div>
-        <div>
-          <span class="field-label">反思素材（可选）</span>
-          <n-input
-            v-model:value="previewReflection"
-            type="textarea"
-            :autosize="{ minRows: 4, maxRows: 10 }"
-            placeholder="你的真实感受与不足"
-          />
-        </div>
-      </div>
-      <div class="row mt-12">
-        <n-button type="primary" :loading="ai.previewing" @click="generate">
-          生成预览
-        </n-button>
-        <span class="muted">未配置 AI 时将直接返回原始素材。</span>
       </div>
 
-      <div v-if="generated" class="generated mt-16">
-        <div class="row">
-          <n-tag size="small" :bordered="false" :type="generated.source === 'ai' ? 'info' : 'default'">
-            {{ generated.source === "ai" ? "AI 润色" : "原始素材" }}
-          </n-tag>
-          <span class="muted">仅预览，未提交</span>
-        </div>
-        <div v-if="generated.warnings.length" class="notice warn mt-12">
-          <div>
-            <div v-for="warning in generated.warnings" :key="warning">{{ warning }}</div>
-          </div>
-        </div>
-        <div class="mt-12">
-          <span class="field-label">行为记录</span>
-          <div class="output">{{ generated.xwjl }}</div>
-        </div>
-        <div class="mt-12">
-          <span class="field-label">总结反思</span>
-          <div class="output">{{ generated.zjfs }}</div>
-        </div>
+      <div class="mt-12">
+        <span class="field-label">活动素材</span>
+        <n-input
+          v-model:value="previewMaterial"
+          type="textarea"
+          :autosize="{ minRows: 4, maxRows: 10 }"
+          placeholder="只写实际发生的事"
+        />
+      </div>
+      <div class="mt-12">
+        <span class="field-label">反思素材（可选）</span>
+        <n-input
+          v-model:value="previewReflection"
+          type="textarea"
+          :autosize="{ minRows: 3, maxRows: 8 }"
+          placeholder="感受与不足"
+        />
+      </div>
+
+      <div class="row mt-12">
+        <n-button type="primary" :loading="ai.previewing" @click="generate">
+          生成
+        </n-button>
+        <span class="muted">不提交。未配置 AI 时返回原文。</span>
+      </div>
+
+      <div v-if="generated" class="mt-20">
+        <p class="muted" style="font-size: 12px">
+          {{ generated.source === "ai" ? "AI 润色结果" : "原始素材" }} · 未提交
+        </p>
+        <p v-for="warning in generated.warnings" :key="warning" class="note warn mt-8">
+          {{ warning }}
+        </p>
+        <p class="out-label mt-16">行为记录</p>
+        <div class="output">{{ generated.xwjl }}</div>
+        <p class="out-label mt-12">总结反思</p>
+        <div class="output">{{ generated.zjfs }}</div>
       </div>
     </SectionBlock>
 
-    <div class="notice mt-16">
-      <div>
-        AI 请求只会发送主题、日期与你填写的素材，不包含校园账号、Cookie、Session 或其他凭据。
-      </div>
-    </div>
+    <p class="note mt-16">
+      AI 请求只发送主题、日期与素材，不包含账号、Cookie 或 Session。
+    </p>
   </div>
 </template>
 
 <style scoped>
-.output {
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface-2);
-  font-size: 13px;
-  line-height: 1.8;
-  white-space: pre-wrap;
-  color: var(--text-soft);
+.mt-20 {
+  margin-top: 20px;
 }
 
-.generated {
-  padding-top: 16px;
-  border-top: 1px solid var(--border);
+.out-label {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.output {
+  padding-left: 12px;
+  border-left: 2px solid var(--border-strong);
+  font-size: 13px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  color: var(--text-soft);
 }
 </style>

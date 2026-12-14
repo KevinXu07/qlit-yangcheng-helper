@@ -78,11 +78,8 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   <div class="shell">
     <aside class="sidebar">
       <div class="brand">
-        <img :src="logo" alt="" width="30" height="30" />
-        <div>
-          <div class="brand-name">养成教育助手</div>
-          <div class="brand-sub">齐鲁理工学院</div>
-        </div>
+        <img :src="logo" alt="" width="22" height="22" />
+        <span class="brand-name">养成教育助手</span>
       </div>
 
       <nav class="nav" aria-label="主导航">
@@ -94,7 +91,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
           :class="{ active: route.path === item.path }"
           @click="router.push(item.path)"
         >
-          <component :is="item.icon" :size="17" :stroke-width="1.8" />
+          <component :is="item.icon" :size="16" :stroke-width="1.7" />
           <span class="nav-label">{{ item.label }}</span>
           <span class="nav-key" aria-hidden="true">Alt {{ index + 1 }}</span>
         </button>
@@ -102,14 +99,13 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 
       <div class="side-foot">
         <button type="button" class="side-action" @click="cycleTheme">
-          <component :is="themeIcon" :size="16" :stroke-width="1.8" />
+          <component :is="themeIcon" :size="15" :stroke-width="1.7" />
           <span>{{ themeLabel }}</span>
         </button>
-        <div class="side-status">
-          <span class="dot" :class="sessionTone" />
+        <div class="side-meta">
           <span>{{ sessionLabel }}</span>
+          <span class="side-version">v{{ app.version }}</span>
         </div>
-        <div class="side-version">v{{ app.version }} · {{ app.platformLabel }}</div>
       </div>
     </aside>
 
@@ -122,7 +118,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 <style scoped>
 .shell {
   display: flex;
-  height: 100%;
+  height: 100vh;
   background: var(--bg);
 }
 
@@ -131,56 +127,50 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  padding: 18px 12px 14px;
+  padding: 14px 10px 12px;
   border-right: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--sidebar-bg);
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 2px 10px 20px;
+  gap: 8px;
+  padding: 2px 8px 14px;
 }
 
 .brand img {
-  border-radius: 7px;
+  border-radius: 5px;
+  display: block;
 }
 
 .brand-name {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
   white-space: nowrap;
-}
-
-.brand-sub {
-  font-size: 11.5px;
-  color: var(--muted);
-  line-height: 1.4;
 }
 
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   width: 100%;
-  padding: 8px 10px;
+  height: 29px;
+  padding: 0 9px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: 5px;
   background: transparent;
   color: var(--text-soft);
   font-size: 13px;
   cursor: pointer;
   text-align: left;
-  transition: background 80ms ease, color 80ms ease;
-  position: relative;
 }
 
 .nav-item:hover {
@@ -189,20 +179,9 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 }
 
 .nav-item.active {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--selected);
+  color: var(--text);
   font-weight: 500;
-}
-
-.nav-item.active::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 8px;
-  bottom: 8px;
-  width: 2px;
-  border-radius: 2px;
-  background: var(--accent);
 }
 
 .nav-label {
@@ -223,11 +202,11 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 
 .side-foot {
   margin-top: auto;
+  padding: 10px 8px 0;
+  border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 14px 10px 0;
-  border-top: 1px solid var(--border);
+  gap: 7px;
 }
 
 .side-action {
@@ -236,28 +215,30 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   gap: 8px;
   border: none;
   background: transparent;
-  color: var(--text-soft);
+  color: var(--muted);
   font-size: 12.5px;
-  padding: 4px 0;
+  padding: 2px 0;
   cursor: pointer;
   border-radius: 4px;
+  text-align: left;
 }
 
 .side-action:hover {
   color: var(--text);
 }
 
-.side-status {
+.side-meta {
   display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
   color: var(--muted);
+  padding-left: 23px;
 }
 
 .side-version {
-  font-size: 11px;
-  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .main {
@@ -265,5 +246,6 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   min-width: 0;
   overflow-y: auto;
   outline: none;
+  background: var(--surface);
 }
 </style>

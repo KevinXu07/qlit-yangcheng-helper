@@ -9,7 +9,6 @@ import {
   NProgress,
   NSelect,
   NSwitch,
-  NTag,
   useMessage,
 } from "naive-ui";
 
@@ -283,13 +282,10 @@ const taskStateText = computed(() => {
 
 <template>
   <div class="page">
-    <PageHeader
-      title="养成教育记录"
-      description="按日期范围整理并提交你本人真实经历的活动记录。所有内容提交前都可检查与编辑。"
-    >
+    <PageHeader title="记录">
       <template #actions>
         <n-button size="small" :loading="auth.loadingSnapshot" @click="loadSnapshot">
-          同步记录
+          同步
         </n-button>
         <n-button
           v-if="records.isRunning"
@@ -298,7 +294,7 @@ const taskStateText = computed(() => {
           :loading="records.cancelling"
           @click="stopFill"
         >
-          停止任务
+          停止
         </n-button>
         <n-button
           v-else
@@ -312,40 +308,50 @@ const taskStateText = computed(() => {
       </template>
     </PageHeader>
 
-    <SectionBlock title="日期范围与选项">
-      <div class="form-grid">
-        <div>
-          <span class="field-label">日期范围（最多 180 天）</span>
+    <SectionBlock title="参数">
+      <div class="set-row align-center">
+        <span class="set-label">日期范围</span>
+        <div class="set-control row">
           <n-date-picker
             type="daterange"
             :value="form.range"
             clearable
             @update:value="onRange"
           />
+          <span class="muted">最多 180 天</span>
         </div>
-        <div>
-          <span class="field-label">类别</span>
+      </div>
+
+      <div class="set-row">
+        <span class="set-label">类别</span>
+        <div class="set-control" style="max-width: 240px">
           <n-select
             v-model:value="form.categoryMode"
             :options="[
-              { label: '轮转全部类别', value: 'rotate-all' },
-              { label: '固定类别', value: 'fixed' },
-              { label: '指定子集轮转', value: 'rotate-subset' },
+              { label: '全部轮转', value: 'rotate-all' },
+              { label: '固定', value: 'fixed' },
+              { label: '子集轮转', value: 'rotate-subset' },
             ]"
           />
         </div>
-        <div v-if="form.categoryMode === 'fixed'">
-          <span class="field-label">固定类别</span>
+      </div>
+
+      <div v-if="form.categoryMode === 'fixed'" class="set-row">
+        <span class="set-label">固定类别</span>
+        <div class="set-control" style="max-width: 320px">
           <n-select
             v-model:value="form.fixed"
             filterable
             tag
             :options="categoryOptions"
-            placeholder="选择或输入类别"
+            placeholder="选择或输入"
           />
         </div>
-        <div v-if="form.categoryMode === 'rotate-subset'">
-          <span class="field-label">轮转类别</span>
+      </div>
+
+      <div v-if="form.categoryMode === 'rotate-subset'" class="set-row">
+        <span class="set-label">轮转类别</span>
+        <div class="set-control">
           <n-select
             v-model:value="form.subset"
             multiple
@@ -354,90 +360,102 @@ const taskStateText = computed(() => {
             placeholder="选择若干类别"
           />
         </div>
-        <div>
-          <span class="field-label">排除日期（可选）</span>
-          <n-input v-model:value="form.exclude" placeholder="如 2026-06-01, 2026-06-03" />
+      </div>
+
+      <div class="set-row">
+        <span class="set-label">排除日期</span>
+        <div class="set-control">
+          <n-input v-model:value="form.exclude" placeholder="2026-06-01, 2026-06-03" />
         </div>
-        <div>
-          <span class="field-label">提交间隔（秒）</span>
+      </div>
+
+      <div class="set-row align-center">
+        <span class="set-label">提交间隔</span>
+        <div class="set-control row">
           <n-input-number
             v-model:value="form.interval"
             :min="0"
             :max="60"
             :step="0.5"
-            style="width: 100%"
+            style="width: 140px"
           />
+          <span class="muted">秒</span>
         </div>
-        <div>
-          <span class="field-label">失败重试次数</span>
+      </div>
+
+      <div class="set-row align-center">
+        <span class="set-label">失败重试</span>
+        <div class="set-control row">
           <n-input-number
             v-model:value="form.retry"
             :min="0"
             :max="5"
-            style="width: 100%"
+            style="width: 140px"
           />
+          <span class="muted">次</span>
         </div>
       </div>
 
-      <div class="switches mt-16">
-        <label class="switch-row">
+      <div class="set-row align-center">
+        <span class="set-label">跳过周末</span>
+        <div class="set-control">
           <n-switch v-model:value="form.skipWeekend" size="small" />
-          <span>跳过周六、周日</span>
-        </label>
-        <label class="switch-row">
-          <n-switch v-model:value="form.forceOverride" size="small" />
-          <span>覆盖已填记录（走更新接口）</span>
-        </label>
-        <label class="switch-row">
-          <n-switch v-model:value="form.confirmEach" size="small" />
-          <span>逐条确认后提交（推荐）</span>
-        </label>
+        </div>
       </div>
 
-      <div class="hint-line mt-12">
-        范围共 <strong class="nums">{{ rangeDays }}</strong> 天 · 已填记录
-        <strong class="nums">{{ auth.snapshot?.records.length ?? 0 }}</strong> 条 ·
-        当前任务：<strong>{{ taskStateText }}</strong>
+      <div class="set-row align-center">
+        <span class="set-label">覆盖已填</span>
+        <div class="set-control row">
+          <n-switch v-model:value="form.forceOverride" size="small" />
+          <span class="muted">用更新接口覆盖已有记录</span>
+        </div>
       </div>
+
+      <div class="set-row align-center">
+        <span class="set-label">逐条确认</span>
+        <div class="set-control row">
+          <n-switch v-model:value="form.confirmEach" size="small" />
+          <span class="muted">每条生成后停下等你确认</span>
+        </div>
+      </div>
+
+      <p class="muted mt-12" style="font-size: 12px">
+        范围 {{ rangeDays }} 天 · 已填 {{ auth.snapshot?.records.length ?? 0 }} 条 · 任务{{
+          taskStateText
+        }}
+      </p>
     </SectionBlock>
 
-    <SectionBlock
-      title="真实活动素材"
-      hint="应用只整理你提供的素材。未配置 AI 时，活动素材与反思素材都会按原文提交。"
-    >
-      <div class="notice warn">
-        <div>
-          请只填写你本人真实经历的活动。AI 不会虚构事件；没有素材的日期会直接跳过并提示，而不是生成内容。
-        </div>
-      </div>
+    <SectionBlock title="素材">
+      <p class="note warn">
+        只填本人真实经历。AI 不补写不存在的事件；无素材的日期会跳过，不生成内容。
+      </p>
 
-      <div class="grid-2 mt-16">
-        <div>
-          <span class="field-label">活动素材（逐日套用）</span>
-          <n-input
-            v-model:value="form.notes"
-            type="textarea"
-            :autosize="{ minRows: 4, maxRows: 10 }"
-            placeholder="例：上午参加了学院组织的主题党日活动，观看了专题片并参与讨论。"
-          />
-        </div>
-        <div>
-          <span class="field-label">反思素材（未配置 AI 时必填）</span>
-          <n-input
-            v-model:value="form.reflections"
-            type="textarea"
-            :autosize="{ minRows: 4, maxRows: 10 }"
-            placeholder="例：对党史有了更具体的认识，意识到理论学习需要结合日常行动。"
-          />
-        </div>
+      <div class="mt-16">
+        <span class="field-label">活动（全部日期）</span>
+        <n-input
+          v-model:value="form.notes"
+          type="textarea"
+          :autosize="{ minRows: 4, maxRows: 10 }"
+          placeholder="例：上午参加了学院组织的主题党日活动，观看了专题片并参与讨论。"
+        />
+      </div>
+      <div class="mt-12">
+        <span class="field-label">反思（无 AI 时必填）</span>
+        <n-input
+          v-model:value="form.reflections"
+          type="textarea"
+          :autosize="{ minRows: 4, maxRows: 10 }"
+          placeholder="例：对党史有了更具体的认识，意识到理论学习需要结合日常行动。"
+        />
       </div>
 
       <div class="mt-16">
         <div class="row-between">
-          <span class="field-label" style="margin: 0">按日期覆盖（可选）</span>
-          <n-button size="tiny" @click="addRow">添加日期</n-button>
+          <span class="muted" style="font-size: 12px">按日期覆盖</span>
+          <n-button size="tiny" @click="addRow">添加</n-button>
         </div>
-        <div v-if="!rows.length" class="empty">没有按日覆盖，全部日期使用上方共享素材</div>
+        <div v-if="!rows.length" class="empty">无。全部日期使用上面两段素材。</div>
         <div v-for="row in rows" :key="row.id" class="material-row">
           <n-date-picker
             :value="row.date"
@@ -445,18 +463,15 @@ const taskStateText = computed(() => {
             style="width: 150px"
             @update:value="(value: number | null) => (row.date = value)"
           />
-          <n-input v-model:value="row.notes" placeholder="当天活动素材" />
-          <n-input v-model:value="row.reflection" placeholder="当天反思素材" />
-          <n-input v-model:value="row.category" placeholder="类别（可空）" style="width: 150px" />
+          <n-input v-model:value="row.notes" placeholder="当天活动" />
+          <n-input v-model:value="row.reflection" placeholder="当天反思" />
+          <n-input v-model:value="row.category" placeholder="类别" style="width: 140px" />
           <n-button size="tiny" quaternary @click="removeRow(row.id)">移除</n-button>
         </div>
       </div>
     </SectionBlock>
 
-    <SectionBlock
-      title="已有记录"
-      :hint="`已加载 ${auth.snapshot?.records.length ?? 0} 条记录，可直接编辑后更新。`"
-    >
+    <SectionBlock title="已有记录">
       <template #actions>
         <n-input
           v-model:value="recordQuery"
@@ -465,8 +480,8 @@ const taskStateText = computed(() => {
           style="width: 220px"
         />
       </template>
-      <div v-if="!auth.snapshot" class="empty">请先在“账号”页导入登录凭据并加载学期信息</div>
-      <div v-else-if="!filteredRecords.length" class="empty">没有匹配的记录</div>
+      <div v-if="!auth.snapshot" class="empty">先在账号页导入凭据并加载。</div>
+      <div v-else-if="!filteredRecords.length" class="empty">无匹配记录。</div>
       <div v-else class="table-wrap">
         <table class="table">
           <thead>
@@ -474,7 +489,7 @@ const taskStateText = computed(() => {
               <th style="width: 104px">日期</th>
               <th style="width: 120px">类别</th>
               <th>行为记录</th>
-              <th style="width: 72px">操作</th>
+              <th style="width: 64px"></th>
             </tr>
           </thead>
           <tbody>
@@ -491,46 +506,56 @@ const taskStateText = computed(() => {
       </div>
     </SectionBlock>
 
-    <SectionBlock v-if="records.task" title="任务运行">
-      <div class="row-between">
-        <StatusPill
-          :tone="
-            records.task.state === 'error'
-              ? 'err'
-              : records.task.state === 'done'
-                ? 'ok'
-                : records.task.state === 'cancelled'
-                  ? 'idle'
-                  : 'warn'
-          "
-          :text="taskStateText"
-        />
-        <span class="mono muted nums">
-          {{ records.task.done }} / {{ records.task.total }}
-        </span>
+    <SectionBlock v-if="records.task" title="任务">
+      <div class="plain-list">
+        <div class="plain-row">
+          <span>状态</span>
+          <StatusPill
+            :tone="
+              records.task.state === 'error'
+                ? 'err'
+                : records.task.state === 'done'
+                  ? 'ok'
+                  : records.task.state === 'cancelled'
+                    ? 'idle'
+                    : 'warn'
+            "
+            :text="taskStateText"
+          />
+        </div>
+        <div class="plain-row">
+          <span>进度</span>
+          <span class="grow" style="max-width: 340px">
+            <n-progress
+              type="line"
+              :percentage="records.progress"
+              :height="5"
+              :show-indicator="false"
+            />
+          </span>
+          <span class="mono muted nums">{{ records.task.done }} / {{ records.task.total }}</span>
+        </div>
+        <div v-if="records.task.detail" class="plain-row">
+          <span>结果</span>
+          <span class="soft">{{ records.task.detail }}</span>
+        </div>
       </div>
-      <n-progress
-        type="line"
-        :percentage="records.progress"
-        :height="6"
-        :show-indicator="false"
-        class="mt-12"
-      />
-      <div v-if="records.task.detail" class="muted mt-8">{{ records.task.detail }}</div>
 
-      <div v-if="records.summary" class="summary mt-16">
-        <div class="stat"><span class="num ok">{{ records.summary.ok }}</span><span>成功</span></div>
-        <div class="stat"><span class="num err">{{ records.summary.fail }}</span><span>失败</span></div>
-        <div class="stat"><span class="num">{{ records.summary.skip }}</span><span>跳过</span></div>
-        <div class="stat"><span class="num">{{ records.summary.total }}</span><span>总计</span></div>
-      </div>
+      <p v-if="records.summary" class="muted mt-12">
+        成功 {{ records.summary.ok }} · 失败 {{ records.summary.fail }} · 跳过
+        {{ records.summary.skip }} · 共 {{ records.summary.total }}
+      </p>
 
-      <div v-if="records.summary?.days.length" class="result-list mt-12">
+      <div v-if="records.summary?.days.length" class="result-list mt-8">
         <div v-for="(day, index) in records.summary.days" :key="index" class="result-row">
-          <span class="dot" :class="day.status === 'ok' ? 'ok' : day.status === 'fail' ? 'err' : 'warn'" />
+          <span class="st" :class="`st-${day.status}`">
+            {{ day.status === "ok" ? "成功" : day.status === "fail" ? "失败" : "跳过" }}
+          </span>
           <span class="mono">{{ day.rq }}</span>
           <span class="soft">{{ day.category }}</span>
-          <span class="result-msg">{{ day.message || (day.status === "ok" ? "已提交" : "") }}</span>
+          <span class="result-msg">{{
+            day.message || (day.status === "ok" ? "已提交" : "")
+          }}</span>
         </div>
       </div>
     </SectionBlock>
@@ -539,39 +564,45 @@ const taskStateText = computed(() => {
       :show="!!preview"
       preset="card"
       :bordered="false"
-      title="确认记录内容"
+      title="确认提交"
       style="width: 680px"
       :closable="false"
       :mask-closable="false"
     >
       <template v-if="preview">
-        <div class="row-between">
-          <div class="row">
-            <span class="mono">{{ preview.rq }}</span>
-            <n-tag size="small" :bordered="false">{{ preview.category }}</n-tag>
-            <n-tag size="small" :bordered="false" :type="preview.source === 'ai' ? 'info' : 'default'">
-              {{ preview.source === "ai" ? "AI 润色" : "原始素材" }}
-            </n-tag>
-          </div>
-          <span class="muted">待确认 {{ records.previews.length }} 条</span>
-        </div>
+        <p class="muted">
+          <span class="mono">{{ preview.rq }}</span>
+          · {{ preview.category }} ·
+          {{ preview.source === "ai" ? "AI 润色" : "原始素材" }}
+          <span v-if="records.previews.length > 1">
+            · 还剩 {{ records.previews.length - 1 }} 条
+          </span>
+        </p>
 
         <div class="mt-16">
           <span class="field-label">行为记录</span>
-          <n-input v-model:value="previewText.xwjl" type="textarea" :autosize="{ minRows: 4, maxRows: 10 }" />
+          <n-input
+            v-model:value="previewText.xwjl"
+            type="textarea"
+            :autosize="{ minRows: 4, maxRows: 10 }"
+          />
         </div>
         <div class="mt-12">
           <span class="field-label">总结反思</span>
-          <n-input v-model:value="previewText.zjfs" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" />
+          <n-input
+            v-model:value="previewText.zjfs"
+            type="textarea"
+            :autosize="{ minRows: 3, maxRows: 8 }"
+          />
         </div>
-        <div class="muted mt-8">
-          提交前请核对内容是否与你的真实经历一致。修改只会用于本次提交。
-        </div>
+        <p class="muted mt-8" style="font-size: 12px">
+          提交前核对是否属实。改动只用于本次提交。
+        </p>
       </template>
       <template #footer>
         <div class="row-between">
           <n-button @click="resolvePreview(false)">跳过</n-button>
-          <n-button type="primary" @click="resolvePreview(true)">确认并提交</n-button>
+          <n-button type="primary" @click="resolvePreview(true)">确认提交</n-button>
         </div>
       </template>
     </n-modal>
@@ -580,25 +611,29 @@ const taskStateText = computed(() => {
       :show="!!editRecord"
       preset="card"
       :bordered="false"
-      :title="editRecord ? `编辑 ${editRecord.rq} 的记录` : '编辑记录'"
+      :title="editRecord ? `编辑记录 · ${editRecord.rq}` : '编辑记录'"
       style="width: 660px"
       @update:show="(value: boolean) => { if (!value) editRecord = null }"
     >
-      <div class="row">
-        <span class="muted">日期</span>
-        <span class="mono">{{ editRecord?.rq }}</span>
-      </div>
-      <div class="mt-12">
+      <div class="mt-4">
         <span class="field-label">类别</span>
         <n-input v-model:value="editForm.category" />
       </div>
       <div class="mt-12">
         <span class="field-label">行为记录</span>
-        <n-input v-model:value="editForm.xwjl" type="textarea" :autosize="{ minRows: 4, maxRows: 10 }" />
+        <n-input
+          v-model:value="editForm.xwjl"
+          type="textarea"
+          :autosize="{ minRows: 4, maxRows: 10 }"
+        />
       </div>
       <div class="mt-12">
         <span class="field-label">总结反思</span>
-        <n-input v-model:value="editForm.zjfs" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" />
+        <n-input
+          v-model:value="editForm.zjfs"
+          type="textarea"
+          :autosize="{ minRows: 3, maxRows: 8 }"
+        />
       </div>
       <template #footer>
         <div class="row" style="justify-content: flex-end">
@@ -611,30 +646,8 @@ const taskStateText = computed(() => {
 </template>
 
 <style scoped>
-.form-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px 18px;
-}
-
-.switches {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 24px;
-}
-
-.switch-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-size: 13px;
-  color: var(--text-soft);
-  cursor: pointer;
-}
-
-.hint-line {
-  font-size: 12.5px;
-  color: var(--muted);
+.mt-4 {
+  margin-top: 4px;
 }
 
 .material-row {
@@ -663,16 +676,21 @@ const taskStateText = computed(() => {
   background: var(--surface-2);
   text-align: left;
   font-weight: 500;
+  font-size: 11.5px;
   color: var(--muted);
-  padding: 8px 12px;
+  padding: 7px 12px;
   border-bottom: 1px solid var(--border);
   z-index: 1;
 }
 
 .table td {
-  padding: 8px 12px;
+  padding: 7px 12px;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
+}
+
+.table tbody tr:hover td {
+  background: var(--hover);
 }
 
 .table tr:last-child td {
@@ -687,34 +705,6 @@ const taskStateText = computed(() => {
   color: var(--muted);
 }
 
-.summary {
-  display: flex;
-  gap: 32px;
-}
-
-.stat {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--muted);
-}
-
-.stat .num {
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-}
-
-.stat .num.ok {
-  color: var(--ok);
-}
-
-.stat .num.err {
-  color: var(--err);
-}
-
 .result-list {
   max-height: 260px;
   overflow: auto;
@@ -723,11 +713,30 @@ const taskStateText = computed(() => {
 
 .result-row {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 10px;
-  padding: 7px 0;
+  padding: 6px 0;
   font-size: 12.5px;
   border-bottom: 1px solid var(--border);
+}
+
+.st {
+  width: 34px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.st-ok {
+  color: var(--text);
+}
+
+.st-fail {
+  color: var(--err);
+}
+
+.st-skip {
+  color: var(--warn);
 }
 
 .result-msg {
@@ -736,11 +745,5 @@ const taskStateText = computed(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1;
-}
-
-@media (max-width: 1000px) {
-  .form-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 </style>

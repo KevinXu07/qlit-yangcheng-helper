@@ -113,11 +113,6 @@ export const useRecordsStore = defineStore("records", () => {
       running ?? fills.reduce((best, item) => (seqOf(item.task_id) > seqOf(best.task_id) ? item : best));
   }
 
-  async function refreshSnapshot(): Promise<void> {
-    const { useAuthStore } = await import("./auth");
-    await useAuthStore().loadSnapshot();
-  }
-
   return {
     task,
     previews,
@@ -134,6 +129,5 @@ export const useRecordsStore = defineStore("records", () => {
     cancel,
     resolvePreview,
     hydrate,
-    refreshSnapshot,
   };
 });

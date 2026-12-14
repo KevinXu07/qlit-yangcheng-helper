@@ -111,10 +111,7 @@ const recentRecords = computed(() =>
 
 <template>
   <div class="page">
-    <PageHeader
-      title="账号"
-      description="管理校园系统登录状态。凭据仅保存在本机系统安全存储中。"
-    >
+    <PageHeader title="账号">
       <template #actions>
         <n-button
           size="small"
@@ -122,7 +119,7 @@ const recentRecords = computed(() =>
           :loading="auth.checking"
           @click="checkSession"
         >
-          检查有效性
+          检查
         </n-button>
         <n-button size="small" :disabled="!auth.session.stored" @click="clearSession">
           清除凭据
@@ -130,17 +127,17 @@ const recentRecords = computed(() =>
       </template>
     </PageHeader>
 
-    <SectionBlock title="当前状态">
+    <SectionBlock title="状态">
       <div class="plain-list">
         <div class="plain-row">
-          <span>登录状态</span>
+          <span>登录</span>
           <StatusPill
             :tone="auth.session.stored ? (auth.session.persisted ? 'ok' : 'warn') : 'idle'"
             :text="
               auth.session.stored
                 ? auth.session.persisted
                   ? '已保存'
-                  : '仅本次运行有效'
+                  : '仅本次运行'
                 : '未导入'
             "
           />
@@ -150,35 +147,27 @@ const recentRecords = computed(() =>
           <span class="mono soft">{{ auth.session.masked ?? "—" }}</span>
         </div>
         <div class="plain-row">
-          <span>存储后端</span>
+          <span>存储</span>
           <span class="soft">{{ auth.session.backend || app.boot?.secure_store }}</span>
         </div>
       </div>
-      <div v-if="resultText" class="notice mt-12" :class="resultTone">
-        {{ resultText }}
-      </div>
-      <div v-if="auth.session.stored && !auth.session.persisted" class="notice warn mt-12">
-        系统安全存储不可用，凭据只保存在内存中，关闭应用后需要重新导入。
-      </div>
+      <p v-if="resultText" class="note mt-12" :class="resultTone">{{ resultText }}</p>
+      <p
+        v-if="auth.session.stored && !auth.session.persisted"
+        class="note warn mt-8"
+      >
+        安全存储不可用，凭据只在内存中，关闭应用后失效。
+      </p>
     </SectionBlock>
 
-    <SectionBlock
-      title="导入 JSESSIONID"
-      hint="只接受你本人在浏览器中登录后产生的凭据，不会拦截任何第三方应用的流量。"
-    >
-      <div class="steps">
-        <div class="step"><span class="n">1</span> 在你的浏览器中打开并登录学校系统（pass.qlit.edu.cn）。</div>
-        <div class="step">
-          <span class="n">2</span>
-          打开浏览器开发者工具 → Application/存储 → Cookies → 复制
-          <span class="n-code">JSESSIONID</span> 的值。
-        </div>
-        <div class="step">
-          <span class="n">3</span>
-          粘贴到下方输入框。可以只粘贴值，也可以粘贴整段
-          <span class="n-code">JSESSIONID=…</span>。
-        </div>
-      </div>
+    <SectionBlock title="导入 JSESSIONID">
+      <ol class="steps">
+        <li>浏览器登录 <span class="n-code">pass.qlit.edu.cn</span></li>
+        <li>
+          开发者工具 → 应用 → Cookie → 复制 <span class="n-code">JSESSIONID</span>
+        </li>
+        <li>粘贴到下面。可以只贴值，也可以贴整段 <span class="n-code">JSESSIONID=…</span></li>
+      </ol>
 
       <n-input
         v-model:value="raw"
@@ -188,25 +177,23 @@ const recentRecords = computed(() =>
         class="mt-12 session-input"
         @keydown.enter.prevent="importSession"
       />
-      <div class="row mt-12">
+      <div class="row mt-10">
         <n-button type="primary" :loading="auth.importing" @click="importSession">
           验证并保存
         </n-button>
-        <span class="muted">验证通过后才会写入系统安全存储。</span>
+        <span class="muted">校验通过才写入安全存储。</span>
       </div>
 
-      <div v-if="capture" class="notice warn mt-16">
-        <div>
-          <strong>{{ capture.feature }}已停用</strong><br />
-          {{ capture.reason }}
-          <ul class="alts">
-            <li v-for="item in capture.alternatives" :key="item">{{ item }}</li>
-          </ul>
-        </div>
+      <div v-if="capture" class="note warn mt-16">
+        <strong>{{ capture.feature }}已停用。</strong>
+        {{ capture.reason }}
+        <ul class="alts" v-if="capture.alternatives.length">
+          <li v-for="item in capture.alternatives" :key="item">{{ item }}</li>
+        </ul>
       </div>
     </SectionBlock>
 
-    <SectionBlock title="学期信息">
+    <SectionBlock title="学期">
       <template #actions>
         <n-button
           size="tiny"
@@ -220,18 +207,22 @@ const recentRecords = computed(() =>
       <div v-if="auth.snapshot">
         <dl class="kv">
           <dt>学生</dt>
-          <dd>{{ auth.snapshot.student || "（接口未返回姓名）" }}</dd>
-          <dt>当前学期</dt>
+          <dd>{{ auth.snapshot.student || "—" }}</dd>
+          <dt>学期</dt>
           <dd>{{ auth.snapshot.term || "—" }}</dd>
-          <dt>好习惯类别</dt>
+          <dt>类别</dt>
           <dd>{{ auth.snapshot.categories.join("、") || "—" }}</dd>
           <dt>已填记录</dt>
           <dd class="nums">{{ auth.snapshot.records.length }} 条</dd>
         </dl>
         <div v-if="recentRecords.length" class="mt-16">
-          <div class="muted mb-12">最近记录</div>
+          <p class="muted mb-12" style="font-size: 12px">最近记录</p>
           <div class="plain-list">
-            <div v-for="record in recentRecords" :key="record.id || record.rq" class="plain-row">
+            <div
+              v-for="record in recentRecords"
+              :key="record.id || record.rq"
+              class="plain-row"
+            >
               <span class="mono">{{ record.rq }}</span>
               <span class="soft">{{ record.category }}</span>
               <span class="preview">{{ record.xwjl }}</span>
@@ -239,77 +230,58 @@ const recentRecords = computed(() =>
           </div>
         </div>
       </div>
-      <div v-else class="empty">导入凭据后加载学期信息</div>
+      <div v-else class="empty">导入凭据后加载。</div>
     </SectionBlock>
 
     <SectionBlock
       v-if="migration && (migration.legacy_session_present || migration.dpapi_present || migration.legacy_ai_key_present)"
       title="旧版数据"
-      hint="旧版文件不会被自动删除或自动导入。"
     >
-      <div v-if="migration.legacy_session_present" class="notice mt-8">
-        <div>
-          检测到旧版明文 <span class="n-code">~/.campus_auth/session.txt</span>。
-          可选择导入（会先校验）；导入后建议自行删除该文件。
-          <div class="mt-8">
-            <n-button size="tiny" :loading="auth.importing" @click="importLegacy">
-              导入旧版 session
-            </n-button>
-          </div>
+      <div v-if="migration.legacy_session_present" class="note mt-8">
+        发现旧版明文 <span class="n-code">~/.campus_auth/session.txt</span>。可导入（先校验），导入后请自行删除该文件。
+        <div class="mt-8">
+          <n-button size="tiny" :loading="auth.importing" @click="importLegacy">
+            导入旧版 session
+          </n-button>
         </div>
       </div>
-      <div v-if="migration.dpapi_present" class="notice mt-8">
-        检测到旧 Windows 版 DPAPI 凭据文件。本版不解密 DPAPI，请重新登录后手动导入。
-      </div>
-      <div v-if="migration.legacy_ai_key_present" class="notice mt-8">
-        旧版设置中含有明文 AI Key，出于安全考虑不会自动导入，请在 AI 设置页重新填写。
-      </div>
+      <p v-if="migration.dpapi_present" class="note mt-8">
+        发现旧 Windows DPAPI 凭据文件。本版不解密，请重新登录后导入。
+      </p>
+      <p v-if="migration.legacy_ai_key_present" class="note mt-8">
+        旧版设置含明文 AI Key，出于安全考虑不自动导入，请在 AI 页重填。
+      </p>
     </SectionBlock>
 
-    <div class="notice mt-16">
-      <div>
-        凭据不会写入日志、配置文件或命令行参数；日志系统会在写入前对 Cookie、JWT、API Key
-        做脱敏。请勿在公共设备上保存凭据。
-      </div>
-    </div>
+    <p class="note mt-16">
+      凭据不进入日志与配置文件；日志写入前会对 Cookie、JWT、API Key 脱敏。公共设备上不要保存凭据。
+    </p>
   </div>
 </template>
 
 <style scoped>
 .steps {
+  margin: 0;
+  padding-left: 18px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  font-size: 12.5px;
+  gap: 3px;
   color: var(--text-soft);
-}
-
-.step {
-  display: flex;
-  gap: 8px;
-}
-
-.n {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 17px;
-  height: 17px;
-  margin-top: 2px;
-  border: 1px solid var(--border-strong);
-  border-radius: 50%;
-  font-size: 10.5px;
-  color: var(--muted);
-  flex-shrink: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
 }
 
 .alts {
-  margin: 6px 0 0;
-  padding-left: 18px;
+  margin: 5px 0 0;
+  padding-left: 16px;
 }
 
 .session-input {
   width: 100%;
+}
+
+.mt-10 {
+  margin-top: 10px;
 }
 
 .preview {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { NButton, NInput, NSelect, NSwitch, NTag, useDialog, useMessage } from "naive-ui";
+import { NButton, NInput, NSelect, NSwitch, useDialog, useMessage } from "naive-ui";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
 import PageHeader from "../components/PageHeader.vue";
@@ -110,7 +110,7 @@ async function exportLogs(): Promise<void> {
 
 <template>
   <div class="page">
-    <PageHeader title="运行日志" description="日志写入前会自动脱敏 Cookie、JWT 与 API Key。">
+    <PageHeader title="日志">
       <template #actions>
         <n-button size="small" @click="copyLogs">复制</n-button>
         <n-button size="small" :loading="exporting" @click="exportLogs">导出</n-button>
@@ -119,32 +119,35 @@ async function exportLogs(): Promise<void> {
     </PageHeader>
 
     <div class="toolbar">
-      <n-select v-model:value="level" :options="levelOptions" size="small" style="width: 140px" />
-      <n-input v-model:value="query" size="small" placeholder="搜索日志" style="width: 240px" />
+      <n-select
+        v-model:value="level"
+        :options="levelOptions"
+        size="small"
+        style="width: 128px"
+      />
+      <n-input v-model:value="query" size="small" placeholder="搜索" style="width: 220px" />
       <div class="row">
         <n-switch v-model:value="autoScroll" size="small" />
         <span class="muted">自动滚动</span>
       </div>
       <div class="grow" />
-      <span class="muted nums">{{ filtered.length }} / {{ logs.entries.length }} 条</span>
+      <span class="muted nums">{{ filtered.length }} / {{ logs.entries.length }}</span>
     </div>
 
     <div ref="listEl" class="log-panel">
-      <div v-if="logs.loading" class="empty">正在加载…</div>
-      <div v-else-if="!filtered.length" class="empty">暂无日志</div>
+      <div v-if="logs.loading" class="empty">加载中…</div>
+      <div v-else-if="!filtered.length" class="empty">无日志。</div>
       <div v-for="(entry, index) in filtered" :key="index" class="log-row">
-        <span class="ts mono">{{ entry.ts }}</span>
-        <n-tag size="tiny" :bordered="false" :type="levelTone[entry.level]">
-          {{ entry.level }}
-        </n-tag>
-        <span class="target mono">{{ entry.target }}</span>
+        <span class="ts">{{ entry.ts.slice(11, 23) }}</span>
+        <span class="lv" :class="`lv-${entry.level.toLowerCase()}`">{{ entry.level }}</span>
+        <span class="target">{{ entry.target }}</span>
         <span class="msg">{{ entry.message }}</span>
       </div>
     </div>
 
-    <div class="muted mt-12" style="font-size: 12px">
-      内存缓冲最多保留 2000 条；磁盘日志按天写入应用日志目录。
-    </div>
+    <p class="muted mt-12" style="font-size: 12px">
+      内存保留最近 2000 条；磁盘按天写入日志目录。
+    </p>
   </div>
 </template>
 
@@ -153,25 +156,27 @@ async function exportLogs(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 14px 0;
-  border-bottom: 1px solid var(--border);
+  padding: 10px 0;
 }
 
 .log-panel {
-  height: calc(100vh - 240px);
+  height: calc(100vh - 228px);
   min-height: 320px;
   overflow: auto;
+  font-family: var(--mono);
   font-size: 12px;
-  padding: 6px 0;
+  line-height: 1.65;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 12px;
 }
 
 .log-row {
   display: grid;
-  grid-template-columns: 176px 64px 150px minmax(0, 1fr);
-  align-items: start;
+  grid-template-columns: 92px 52px 118px minmax(0, 1fr);
   gap: 10px;
-  padding: 6px 2px;
-  border-bottom: 1px solid var(--border);
+  padding: 2px 0;
 }
 
 .log-row:hover {
@@ -181,6 +186,19 @@ async function exportLogs(): Promise<void> {
 .ts {
   color: var(--muted);
   white-space: nowrap;
+}
+
+.lv {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.lv-warn {
+  color: var(--warn);
+}
+
+.lv-error {
+  color: var(--err);
 }
 
 .target {

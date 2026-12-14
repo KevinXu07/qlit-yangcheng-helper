@@ -6,7 +6,6 @@ import {
   NProgress,
   NRadioButton,
   NRadioGroup,
-  NTag,
   useDialog,
   useMessage,
 } from "naive-ui";
@@ -159,41 +158,43 @@ const aboutLinks = [
 
 <template>
   <div class="page">
-    <PageHeader title="设置" description="外观、更新、数据位置与关于信息。" />
+    <PageHeader title="设置" />
 
     <SectionBlock title="外观">
-      <n-radio-group
-        :value="app.themeMode"
-        size="small"
-        @update:value="setTheme"
-      >
-        <n-radio-button value="light">浅色</n-radio-button>
-        <n-radio-button value="dark">深色</n-radio-button>
-        <n-radio-button value="system">跟随系统</n-radio-button>
-      </n-radio-group>
+      <div class="set-row align-center">
+        <span class="set-label">主题</span>
+        <div class="set-control">
+          <n-radio-group :value="app.themeMode" size="small" @update:value="setTheme">
+            <n-radio-button value="light">浅色</n-radio-button>
+            <n-radio-button value="dark">深色</n-radio-button>
+            <n-radio-button value="system">跟随系统</n-radio-button>
+          </n-radio-group>
+        </div>
+      </div>
     </SectionBlock>
 
-    <SectionBlock
-      title="自动更新"
-      hint="使用 Tauri Updater 与签名清单校验；未配置签名公钥时自动更新保持禁用。"
-    >
-      <div class="plain-row">
-        <span>更新器状态</span>
-        <n-tag size="small" :bordered="false" :type="updaterReady ? 'success' : 'warning'">
-          {{ updaterReady ? "已配置" : "未配置（开发版）" }}
-        </n-tag>
+    <SectionBlock title="自动更新">
+      <div class="plain-list">
+        <div class="plain-row">
+          <span>更新器</span>
+          <span class="soft">{{ updaterReady ? "已配置签名公钥" : "未配置（开发版）" }}</span>
+        </div>
       </div>
 
-      <div class="mt-12">
-        <span class="field-label">更新清单地址（留空使用内置地址）</span>
-        <div class="row">
-          <n-input v-model:value="endpoint" placeholder="https://…/latest.json" class="grow" />
+      <div class="set-row mt-8">
+        <span class="set-label">清单地址</span>
+        <div class="set-control row">
+          <n-input
+            v-model:value="endpoint"
+            placeholder="https://…/latest.json"
+            class="grow"
+          />
           <n-button @click="saveEndpoint">保存</n-button>
         </div>
-        <div class="muted mt-8">仅接受 HTTPS 地址，必须与签名清单匹配。</div>
+        <span class="set-note">留空用内置地址。仅接受 HTTPS。</span>
       </div>
 
-      <div class="row mt-16">
+      <div class="row mt-12">
         <n-button size="small" :loading="checking" @click="checkUpdate">检查更新</n-button>
         <n-button
           v-if="available?.status === 'available'"
@@ -208,19 +209,17 @@ const aboutLinks = [
       </div>
 
       <div v-if="app.updateProgress" class="mt-16">
-        <n-progress type="line" :percentage="progress" :height="6" :show-indicator="false" />
+        <n-progress type="line" :percentage="progress" :height="5" :show-indicator="false" />
         <div class="muted mt-8">{{ progressText }}</div>
       </div>
 
-      <div v-if="available?.notes" class="notice mt-16">
-        <div>
-          <strong>更新日志</strong>
-          <div class="notes">{{ available.notes }}</div>
-        </div>
+      <div v-if="available?.notes" class="mt-16">
+        <p class="muted" style="font-size: 12px">更新日志</p>
+        <p class="notes">{{ available.notes }}</p>
       </div>
     </SectionBlock>
 
-    <SectionBlock title="数据与安全">
+    <SectionBlock title="数据">
       <div class="plain-list">
         <div class="plain-row">
           <span>安全存储</span>
@@ -234,7 +233,7 @@ const aboutLinks = [
           </span>
         </div>
         <div class="plain-row">
-          <span>日志目录</span>
+          <span>日志</span>
           <span class="row">
             <span class="mono muted path">{{ app.boot?.log_dir }}</span>
             <n-button size="tiny" quaternary @click="openDir(app.boot?.log_dir ?? '')">打开</n-button>
@@ -253,26 +252,26 @@ const aboutLinks = [
           </n-button>
         </div>
       </div>
-      <div class="muted mt-12" style="font-size: 12px">
-        凭据不会写入 settings.json、日志或命令行参数。Linux 无 Secret Service 时仅在内存中保留。
-      </div>
+      <p class="muted mt-12" style="font-size: 12px">
+        凭据不写入 settings.json 与日志。Linux 无 Secret Service 时仅在内存保留。
+      </p>
     </SectionBlock>
 
-    <SectionBlock v-if="app.boot?.migration.notes.length" title="旧版数据检测">
-      <div v-for="note in app.boot.migration.notes" :key="note" class="notice mt-8">
+    <SectionBlock v-if="app.boot?.migration.notes.length" title="旧版数据">
+      <p v-for="note in app.boot.migration.notes" :key="note" class="note mt-8">
         {{ note }}
-      </div>
+      </p>
     </SectionBlock>
 
     <SectionBlock title="关于">
       <dl class="kv">
         <dt>版本</dt>
-        <dd>v{{ app.version }}</dd>
+        <dd class="nums">v{{ app.version }}</dd>
         <dt>平台</dt>
         <dd>{{ app.platformLabel }}</dd>
         <dt>许可证</dt>
         <dd>GPL-3.0</dd>
-        <dt>项目</dt>
+        <dt>源码</dt>
         <dd class="links">
           <a
             v-for="link in aboutLinks"
@@ -284,9 +283,9 @@ const aboutLinks = [
           </a>
         </dd>
       </dl>
-      <div class="muted mt-12" style="font-size: 12px">
-        本项目为个人学习项目，不代表齐鲁理工学院官方立场。请仅使用本人账号，并遵守学校规定与平台条款。
-      </div>
+      <p class="muted mt-12" style="font-size: 12px">
+        个人学习项目，与齐鲁理工学院无关。仅使用本人账号。
+      </p>
     </SectionBlock>
   </div>
 </template>
@@ -302,10 +301,11 @@ const aboutLinks = [
 }
 
 .notes {
-  margin-top: 8px;
+  margin-top: 6px;
   white-space: pre-wrap;
   font-size: 12.5px;
   color: var(--text-soft);
+  line-height: 1.65;
 }
 
 .links {

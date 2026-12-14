@@ -31,25 +31,28 @@ const theme = computed(() => (app.resolvedTheme === "dark" ? darkTheme : null));
 
 const themeOverrides = computed<GlobalThemeOverrides>(() => ({
   common: {
-    primaryColor: "#2456d6",
-    primaryColorHover: "#3b6ae8",
-    primaryColorPressed: "#1e49b8",
-    primaryColorSuppl: "#2456d6",
-    borderRadius: "8px",
-    borderRadiusSmall: "6px",
+    primaryColor: "#0066cc",
+    primaryColorHover: "#2b7cd6",
+    primaryColorPressed: "#0057ad",
+    primaryColorSuppl: "#0066cc",
+    borderRadius: "6px",
+    borderRadiusSmall: "5px",
     fontSize: "13px",
     fontSizeMedium: "13px",
     fontFamily:
-      'Inter, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif',
+      '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif',
   },
   Button: {
-    fontWeight: "500",
+    fontWeight: "400",
   },
   Input: {
-    placeholderColor: app.resolvedTheme === "dark" ? "#8b93a1" : "#7c828d",
+    placeholderColor: app.resolvedTheme === "dark" ? "#8e8e93" : "#86868b",
   },
   InternalSelection: {
-    placeholderColor: app.resolvedTheme === "dark" ? "#8b93a1" : "#7c828d",
+    placeholderColor: app.resolvedTheme === "dark" ? "#8e8e93" : "#86868b",
+  },
+  Dialog: {
+    borderRadius: "8px",
   },
 }));
 

@@ -92,31 +92,28 @@ async function stopTask(): Promise<void> {
 
 <template>
   <div class="page">
-    <PageHeader
-      title="首页"
-      description="查看登录状态、当前学期与任务进度，快速进入常用功能。"
-    >
+    <PageHeader title="首页">
       <template #actions>
-        <n-button size="small" @click="router.push('/login')">账号管理</n-button>
+        <n-button size="small" @click="router.push('/login')">账号</n-button>
         <n-button size="small" type="primary" @click="router.push('/records')">
-          开始填写
+          填写记录
         </n-button>
       </template>
     </PageHeader>
 
-    <SectionBlock title="登录状态" hint="凭据保存在操作系统安全存储中，不写入日志或明文文件。">
+    <SectionBlock title="登录状态">
       <template #actions>
         <n-button size="tiny" :loading="auth.checking" @click="checkSession">
-          检查有效性
+          检查
         </n-button>
       </template>
       <div class="plain-list">
         <div class="plain-row">
-          <span>当前状态</span>
+          <span>状态</span>
           <StatusPill :tone="sessionTone" :text="sessionText" />
         </div>
         <div class="plain-row">
-          <span>凭据摘要</span>
+          <span>凭据</span>
           <span class="mono soft">{{ auth.session.masked ?? "—" }}</span>
         </div>
         <div class="plain-row">
@@ -124,15 +121,14 @@ async function stopTask(): Promise<void> {
           <span class="soft">{{ auth.session.backend || app.boot?.secure_store || "—" }}</span>
         </div>
       </div>
-      <div v-if="!auth.session.stored" class="notice mt-12">
-        <div>
-          尚未导入 JSESSIONID。请先在你的浏览器中完成学校登录，再到
-          <a href="#/login">账号页</a> 粘贴本人凭据。
-        </div>
-      </div>
+      <p v-if="!auth.session.stored" class="note mt-12">
+        尚未导入 JSESSIONID。先在浏览器登录学校系统，再在
+        <a href="#/login">账号</a>
+        页粘贴。
+      </p>
     </SectionBlock>
 
-    <SectionBlock title="学期信息" hint="从校园系统读取，不会自动提交任何内容。">
+    <SectionBlock title="学期">
       <template #actions>
         <n-button
           size="tiny"
@@ -144,20 +140,20 @@ async function stopTask(): Promise<void> {
         </n-button>
       </template>
       <div v-if="auth.loadingSnapshot" class="empty">
-        <n-spin size="small" /> 正在加载…
+        <n-spin size="small" /> 加载中…
       </div>
       <dl v-else-if="auth.snapshot" class="kv">
         <dt>学生</dt>
-        <dd>{{ auth.snapshot.student || "（接口未返回姓名）" }}</dd>
-        <dt>当前学期</dt>
+        <dd>{{ auth.snapshot.student || "—" }}</dd>
+        <dt>学期</dt>
         <dd>{{ auth.snapshot.term || "—" }}</dd>
-        <dt>好习惯类别</dt>
-        <dd>{{ auth.snapshot.categories.length }} 个</dd>
+        <dt>类别</dt>
+        <dd class="nums">{{ auth.snapshot.categories.length }} 个</dd>
         <dt>已填记录</dt>
         <dd class="nums">{{ auth.snapshot.records.length }} 条</dd>
       </dl>
       <div v-else class="empty">
-        {{ auth.session.stored ? "尚未加载，点击右上角刷新" : "导入登录凭据后可加载学期信息" }}
+        {{ auth.session.stored ? "未加载。点击“刷新”拉取。" : "导入凭据后显示。" }}
       </div>
     </SectionBlock>
 
@@ -172,7 +168,7 @@ async function stopTask(): Promise<void> {
         >
           停止
         </n-button>
-        <n-button v-else size="tiny" @click="router.push('/records')">前往填写</n-button>
+        <n-button v-else size="tiny" @click="router.push('/records')">去填写</n-button>
       </template>
       <div class="plain-list">
         <div class="plain-row">
@@ -181,11 +177,11 @@ async function stopTask(): Promise<void> {
         </div>
         <div v-if="records.task" class="plain-row">
           <span>进度</span>
-          <span class="grow" style="max-width: 360px">
+          <span class="grow" style="max-width: 340px">
             <n-progress
               type="line"
               :percentage="records.progress"
-              :height="6"
+              :height="5"
               :show-indicator="false"
             />
           </span>
@@ -198,49 +194,43 @@ async function stopTask(): Promise<void> {
           <span class="soft">{{ records.task.detail }}</span>
         </div>
       </div>
-      <div v-if="records.summary" class="mt-12 row">
-        <span class="muted">上次结果：</span>
-        <span>成功 {{ records.summary.ok }}</span>
-        <span>失败 {{ records.summary.fail }}</span>
-        <span>跳过 {{ records.summary.skip }}</span>
-      </div>
+      <p v-if="records.summary" class="muted mt-8">
+        上次：成功 {{ records.summary.ok }} · 失败 {{ records.summary.fail }} · 跳过
+        {{ records.summary.skip }}
+      </p>
     </SectionBlock>
 
-    <SectionBlock title="AI 配置" hint="AI 只用于润色你提供的真实素材，不会接收校园凭据。">
+    <SectionBlock title="AI">
       <template #actions>
-        <n-button size="tiny" @click="router.push('/ai')">前往设置</n-button>
+        <n-button size="tiny" @click="router.push('/ai')">设置</n-button>
       </template>
       <div class="plain-row">
-        <span>状态</span>
+        <span>密钥</span>
         <StatusPill
           :tone="ai.keyStatus.stored ? 'ok' : 'idle'"
-          :text="ai.keyStatus.stored ? '已配置' : '未配置（可直接使用原始素材）'"
+          :text="ai.keyStatus.stored ? '已保存' : '未保存'"
         />
       </div>
     </SectionBlock>
 
     <SectionBlock title="最近日志">
       <template #actions>
-        <n-button size="tiny" @click="router.push('/logs')">查看全部</n-button>
+        <n-button size="tiny" @click="router.push('/logs')">全部</n-button>
       </template>
-      <div v-if="!recentLogs.length" class="empty">暂无日志</div>
+      <div v-if="!recentLogs.length" class="empty">无日志。</div>
       <div v-else class="logs">
         <div v-for="(entry, index) in recentLogs" :key="index" class="log-line">
-          <span class="mono muted">{{ entry.ts.slice(11) }}</span>
-          <span class="level" :class="entry.level.toLowerCase()">{{ entry.level }}</span>
+          <span class="mono muted">{{ entry.ts.slice(11, 19) }}</span>
+          <span class="lv" :class="`lv-${entry.level.toLowerCase()}`">{{ entry.level }}</span>
           <span class="msg">{{ entry.message }}</span>
         </div>
       </div>
     </SectionBlock>
 
-    <div class="notice warn mt-16">
-      <div>
-        <strong>关于自动抓取</strong><br />
-        旧版通过本地代理与根证书拦截微信登录流量获取凭据，本版已停用该机制。请手动导入本人
-        JSESSIONID，详见
-        <a href="#/login">账号页</a> 说明。
-      </div>
-    </div>
+    <p class="note mt-16">
+      自动抓取已停用：旧版靠本地代理与根证书截取微信登录流量，本版只接受手动导入的本人
+      JSESSIONID，见<a href="#/login">账号</a>页。
+    </p>
   </div>
 </template>
 
@@ -248,7 +238,7 @@ async function stopTask(): Promise<void> {
 .logs {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .log-line {
@@ -259,19 +249,19 @@ async function stopTask(): Promise<void> {
   line-height: 1.7;
 }
 
-.level {
-  width: 42px;
+.lv {
+  width: 40px;
   flex-shrink: 0;
   font-family: var(--mono);
   font-size: 10.5px;
   color: var(--muted);
 }
 
-.level.warn {
+.lv-warn {
   color: var(--warn);
 }
 
-.level.error {
+.lv-error {
   color: var(--err);
 }
 
