@@ -15,19 +15,21 @@ import {
 
 import { useAppStore } from "../stores/app";
 import { useAuthStore } from "../stores/auth";
+import { useRecordsStore } from "../stores/records";
 import logo from "../assets/app-icon.png";
 
 const app = useAppStore();
 const auth = useAuthStore();
+const records = useRecordsStore();
 const route = useRoute();
 const router = useRouter();
 
 const items = [
-  { path: "/", label: "首页", icon: Home },
+  { path: "/", label: "总览", icon: Home },
+  { path: "/records", label: "工作台", icon: CalendarCheck },
   { path: "/login", label: "账号", icon: KeyRound },
-  { path: "/records", label: "养成记录", icon: CalendarCheck },
   { path: "/ai", label: "AI 设置", icon: Sparkles },
-  { path: "/logs", label: "运行日志", icon: ScrollText },
+  { path: "/logs", label: "日志", icon: ScrollText },
   { path: "/settings", label: "设置", icon: Settings },
 ] as const;
 
@@ -53,12 +55,20 @@ async function cycleTheme(): Promise<void> {
   await app.setTheme(next);
 }
 
-const sessionLabel = computed(() => {
-  if (!auth.session.stored) return "未登录";
-  return auth.session.persisted ? "已登录" : "已登录（仅本次）";
+const capsuleLabel = computed(() => {
+  if (records.isRunning) return "填写中";
+  if (auth.capturing) return "抓取中";
+  if (auth.checking) return "检测中";
+  if (!auth.session.stored) return "未连接";
+  return "已连接";
 });
 
-const sessionTone = computed(() => (auth.session.stored ? "ok" : ""));
+const capsuleTone = computed(() => {
+  if (records.isRunning || auth.capturing) return "busy";
+  if (auth.checking) return "busy";
+  if (!auth.session.stored) return "idle";
+  return "ok";
+});
 
 function onKeydown(event: KeyboardEvent): void {
   if (!event.altKey || event.ctrlKey || event.metaKey) return;
@@ -76,15 +86,15 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 
 <template>
   <div class="shell">
-    <aside class="sidebar">
-      <div class="brand">
-        <img :src="logo" alt="" width="22" height="22" />
+    <header class="topbar">
+      <button type="button" class="brand" @click="router.push('/')">
+        <img :src="logo" alt="" width="24" height="24" />
         <span class="brand-name">养成教育助手</span>
-      </div>
+      </button>
 
       <nav class="nav" aria-label="主导航">
         <button
-          v-for="(item, index) in items"
+          v-for="item in items"
           :key="item.path"
           type="button"
           class="nav-item"
@@ -92,22 +102,35 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
           @click="router.push(item.path)"
         >
           <component :is="item.icon" :size="16" :stroke-width="1.7" />
-          <span class="nav-label">{{ item.label }}</span>
-          <span class="nav-key" aria-hidden="true">Alt {{ index + 1 }}</span>
+          <span>{{ item.label }}</span>
+          <span
+            v-if="item.path === '/records' && records.isRunning"
+            class="busy-dot"
+            title="填写中"
+          />
         </button>
       </nav>
 
-      <div class="side-foot">
-        <button type="button" class="side-action" @click="cycleTheme">
-          <component :is="themeIcon" :size="15" :stroke-width="1.7" />
-          <span>{{ themeLabel }}</span>
+      <div class="top-right">
+        <button
+          type="button"
+          class="capsule"
+          :data-tone="capsuleTone"
+          @click="router.push('/login')"
+        >
+          <span class="cap-dot" />
+          <span>{{ capsuleLabel }}</span>
         </button>
-        <div class="side-meta">
-          <span>{{ sessionLabel }}</span>
-          <span class="side-version">v{{ app.version }}</span>
-        </div>
+        <button
+          type="button"
+          class="icon-btn"
+          :title="`${themeLabel}，点击切换`"
+          @click="cycleTheme"
+        >
+          <component :is="themeIcon" :size="17" :stroke-width="1.7" />
+        </button>
       </div>
-    </aside>
+    </header>
 
     <main class="main" tabindex="-1">
       <router-view />
@@ -118,134 +141,151 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 <style scoped>
 .shell {
   display: flex;
+  flex-direction: column;
   height: 100vh;
   background: var(--bg);
 }
 
-.sidebar {
-  width: var(--sidebar);
+.topbar {
+  height: 56px;
   flex-shrink: 0;
   display: flex;
-  flex-direction: column;
-  padding: 14px 10px 12px;
-  border-right: 1px solid var(--border);
-  background: var(--sidebar-bg);
+  align-items: center;
+  gap: 10px;
+  padding: 0 22px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 2px 8px 14px;
+  gap: 9px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 4px 6px 4px 0;
+  border-radius: 6px;
+  color: var(--text);
 }
 
 .brand img {
-  border-radius: 5px;
+  border-radius: 6px;
   display: block;
 }
 
 .brand-name {
-  font-size: 13px;
+  font-family: var(--serif);
+  font-size: 17px;
   font-weight: 600;
-  letter-spacing: 0;
+  letter-spacing: 0.02em;
   white-space: nowrap;
 }
 
 .nav {
   display: flex;
-  flex-direction: column;
-  gap: 1px;
+  align-items: center;
+  gap: 2px;
+  margin-left: 18px;
 }
 
 .nav-item {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 9px;
-  width: 100%;
-  height: 29px;
-  padding: 0 9px;
+  gap: 7px;
+  height: 34px;
+  padding: 0 13px;
   border: none;
-  border-radius: 5px;
+  border-radius: 999px;
   background: transparent;
-  color: var(--text-soft);
+  color: var(--muted);
   font-size: 13px;
   cursor: pointer;
-  text-align: left;
+  white-space: nowrap;
 }
 
 .nav-item:hover {
-  background: var(--hover);
   color: var(--text);
+  background: var(--hover);
 }
 
 .nav-item.active {
-  background: var(--selected);
+  background: var(--accent-soft);
   color: var(--text);
-  font-weight: 500;
+  font-weight: 600;
 }
 
-.nav-label {
-  flex: 1;
+.busy-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
 }
 
-.nav-key {
-  font-size: 10.5px;
-  color: var(--muted);
-  opacity: 0;
-  transition: opacity 100ms ease;
-}
-
-.nav-item:hover .nav-key,
-.nav-item.active .nav-key {
-  opacity: 1;
-}
-
-.side-foot {
-  margin-top: auto;
-  padding: 10px 8px 0;
-  border-top: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.side-action {
+.top-right {
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 8px;
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12.5px;
-  padding: 2px 0;
-  cursor: pointer;
-  border-radius: 4px;
-  text-align: left;
 }
 
-.side-action:hover {
+.capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 13px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.capsule:hover {
   color: var(--text);
 }
 
-.side-meta {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
-  color: var(--muted);
-  padding-left: 23px;
+.cap-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex-shrink: 0;
 }
 
-.side-version {
-  font-variant-numeric: tabular-nums;
+.capsule[data-tone="ok"] .cap-dot {
+  background: var(--text);
+}
+
+.capsule[data-tone="busy"] .cap-dot {
+  background: var(--amber);
+}
+
+.icon-btn {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  color: var(--text);
+  background: var(--hover);
 }
 
 .main {
   flex: 1;
-  min-width: 0;
+  min-height: 0;
   overflow-y: auto;
   outline: none;
-  background: var(--surface);
+  background: var(--bg);
 }
 </style>

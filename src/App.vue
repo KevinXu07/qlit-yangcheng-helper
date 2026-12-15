@@ -29,32 +29,40 @@ const records = useRecordsStore();
 
 const theme = computed(() => (app.resolvedTheme === "dark" ? darkTheme : null));
 
-const themeOverrides = computed<GlobalThemeOverrides>(() => ({
-  common: {
-    primaryColor: "#0066cc",
-    primaryColorHover: "#2b7cd6",
-    primaryColorPressed: "#0057ad",
-    primaryColorSuppl: "#0066cc",
-    borderRadius: "6px",
-    borderRadiusSmall: "5px",
-    fontSize: "13px",
-    fontSizeMedium: "13px",
-    fontFamily:
-      '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif',
-  },
-  Button: {
-    fontWeight: "400",
-  },
-  Input: {
-    placeholderColor: app.resolvedTheme === "dark" ? "#8e8e93" : "#86868b",
-  },
-  InternalSelection: {
-    placeholderColor: app.resolvedTheme === "dark" ? "#8e8e93" : "#86868b",
-  },
-  Dialog: {
-    borderRadius: "8px",
-  },
-}));
+const themeOverrides = computed<GlobalThemeOverrides>(() => {
+  const dark = app.resolvedTheme === "dark";
+  return {
+    common: {
+      primaryColor: dark ? "#f2efe9" : "#242220",
+      primaryColorHover: dark ? "#ffffff" : "#393633",
+      primaryColorPressed: dark ? "#dcd8d1" : "#171514",
+      primaryColorSuppl: dark ? "#f2efe9" : "#242220",
+      infoColor: "#8f602d",
+      borderRadius: "10px",
+      borderRadiusSmall: "6px",
+      fontSize: "13px",
+      fontSizeMedium: "13px",
+      fontFamily:
+        '"Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif',
+    },
+    Button: {
+      fontWeight: "500",
+      textColorPrimary: dark ? "#1d1b19" : "#f5f4f1",
+    },
+    Input: {
+      placeholderColor: dark ? "#8a857e" : "#9a958c",
+    },
+    InternalSelection: {
+      placeholderColor: dark ? "#8a857e" : "#9a958c",
+    },
+    Dialog: {
+      borderRadius: "16px",
+    },
+    Card: {
+      borderRadius: "17px",
+    },
+  };
+});
 
 watch(
   () => app.resolvedTheme,

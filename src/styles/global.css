@@ -7,50 +7,70 @@
 
 :root {
   color-scheme: light;
-  --bg: #ffffff;
-  --sidebar-bg: #ececea;
+  --bg: #f5f4f1;
+  --sidebar-bg: #f5f4f1;
   --surface: #ffffff;
-  --surface-2: #f6f6f4;
-  --border: #e2e2df;
-  --border-strong: #c9c9c4;
-  --text: #1d1d1f;
-  --text-soft: #3a3a3c;
-  --muted: #6e6e73;
-  --accent: #0066cc;
-  --accent-soft: rgba(0, 102, 204, 0.08);
+  --surface-2: #f0eeea;
+  --border: #e6e3de;
+  --border-strong: #d5d0c8;
+  --text: #211f1d;
+  --text-soft: #595653;
+  --muted: #736f69;
+  --accent: #242220;
+  --accent-soft: #f0eeea;
   --ok: #248a3c;
-  --warn: #a15c00;
-  --err: #d70015;
-  --hover: rgba(0, 0, 0, 0.035);
-  --selected: rgba(0, 0, 0, 0.075);
-  --radius: 6px;
-  --radius-sm: 5px;
+  --warn: #8f602d;
+  --err: #b81d29;
+  --amber: #8f602d;
+  --amber-soft: #f8efe2;
+  --seal: #b81d29;
+  --hover: rgba(33, 31, 29, 0.035);
+  --selected: #f0eeea;
+  --radius: 10px;
+  --radius-sm: 6px;
+  --card-radius: 17px;
+  --card-shadow: 0 8px 24px rgba(33, 31, 29, 0.05);
   --sidebar: 208px;
   --font:
-    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC",
-    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+    "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+    system-ui, -apple-system, sans-serif;
+  --serif:
+    "Source Han Serif CN", "Source Han Serif SC", "Songti SC", "STSong",
+    "SimSun", "宋体", serif;
   --mono:
     ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #1e1e1e;
-  --sidebar-bg: #161616;
-  --surface: #1e1e1e;
-  --surface-2: #262626;
-  --border: #383838;
-  --border-strong: #4c4c4c;
-  --text: #f5f5f7;
-  --text-soft: #d8d8dc;
-  --muted: #a1a1a6;
-  --accent: #409cff;
-  --accent-soft: rgba(64, 156, 255, 0.14);
+  --bg: #131313;
+  --sidebar-bg: #131313;
+  --surface: #201f1f;
+  --surface-2: #2a2827;
+  --border: #393735;
+  --border-strong: #4c4742;
+  --text: #f4f2ee;
+  --text-soft: #c8c4bd;
+  --muted: #aaa59f;
+  --accent: #f2efe9;
+  --accent-soft: #302e2d;
   --ok: #35c759;
-  --warn: #e0a63e;
-  --err: #ff6961;
-  --hover: rgba(255, 255, 255, 0.05);
-  --selected: rgba(255, 255, 255, 0.1);
+  --warn: #e1b87c;
+  --err: #ff9398;
+  --amber: #e1b87c;
+  --amber-soft: #392f24;
+  --seal: #c32e38;
+  --hover: rgba(244, 242, 238, 0.05);
+  --selected: #302e2d;
+  --card-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+@font-face {
+  font-family: "BarlowSemiCondensed";
+  src: url("../assets/fonts/BarlowSemiCondensed-SemiBold.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
 }
 
 * {
@@ -131,9 +151,9 @@ select {
 
 .page {
   width: 100%;
-  max-width: 920px;
+  max-width: 1080px;
   margin: 0 auto;
-  padding: 18px 28px 56px;
+  padding: 22px 36px 64px;
 }
 
 .page-head {
@@ -141,14 +161,14 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border);
+  padding-bottom: 4px;
 }
 
 .page-head h1 {
-  font-size: 15px;
+  font-family: var(--serif);
+  font-size: 19px;
   font-weight: 600;
-  letter-spacing: 0;
+  letter-spacing: 0.01em;
   line-height: 1.35;
 }
 
@@ -167,12 +187,12 @@ select {
 }
 
 .section {
-  padding: 16px 0 18px;
-  border-bottom: 1px solid var(--border);
-}
-
-.section:last-child {
-  border-bottom: none;
+  margin-top: 14px;
+  padding: 18px 22px 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
 }
 
 .section-head {
@@ -184,7 +204,8 @@ select {
 }
 
 .section-head h2 {
-  font-size: 12.5px;
+  font-family: var(--serif);
+  font-size: 15px;
   font-weight: 600;
   color: var(--text);
 }
@@ -336,6 +357,12 @@ select {
 
 .nums {
   font-variant-numeric: tabular-nums;
+  font-family: "BarlowSemiCondensed", var(--font);
+  letter-spacing: 0.01em;
+}
+
+.serif {
+  font-family: var(--serif);
 }
 
 .n-code {
@@ -408,12 +435,20 @@ select {
   margin-top: 8px;
 }
 
+.mt-10 {
+  margin-top: 10px;
+}
+
 .mt-12 {
   margin-top: 12px;
 }
 
 .mt-16 {
   margin-top: 16px;
+}
+
+.mt-20 {
+  margin-top: 20px;
 }
 
 .mb-12 {

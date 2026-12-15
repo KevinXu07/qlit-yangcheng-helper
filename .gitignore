@@ -23,3 +23,7 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .idea/
+
+# 本地参考的济南校区试用版成品（非源码）
+养成教育助手-济南校区/
+养成教育助手-济南校区-*.zip

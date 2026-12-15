@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 import {
   NButton,
   NDatePicker,
@@ -33,6 +34,7 @@ interface MaterialRow {
 const app = useAppStore();
 const auth = useAuthStore();
 const records = useRecordsStore();
+const route = useRoute();
 const message = useMessage();
 
 const form = reactive({
@@ -110,6 +112,20 @@ onMounted(() => {
     form.subset = settings.category_text
       .split(/[,，;；\s]+/)
       .filter(Boolean);
+  }
+
+  // 总览页跳转预选：?date=YYYY-MM-DD&category=类别
+  const presetDate = route.query.date;
+  if (typeof presetDate === "string") {
+    const ts = tsFromYmd(presetDate);
+    if (ts !== null) {
+      form.range = [ts, ts];
+    }
+  }
+  const presetCategory = route.query.category;
+  if (typeof presetCategory === "string" && presetCategory) {
+    form.categoryMode = "fixed";
+    form.fixed = presetCategory;
   }
 });
 
