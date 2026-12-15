@@ -132,10 +132,8 @@ impl MitmProxy {
         };
 
         if !request.method.eq_ignore_ascii_case("CONNECT") {
-            let _ = stream
-                .write_all(b"HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\n\r\n")
-                .await;
-            return Ok(());
+            // 明文 HTTP：系统代理覆盖所有协议，非 CONNECT 请求也要转发（原为 501，整页 http 资源会断）。
+            return self.handle_plain_http(stream, leftover, &request).await;
         }
         let Some((host, port)) = parse_authority(&request.target) else {
             let _ = stream
@@ -273,6 +271,143 @@ impl MitmProxy {
         Ok(())
     }
 
+    /// 明文 HTTP 转发：解析绝对 URI（或 Host 头定目标），链式/直连上游，
+    /// 重写请求行为 origin-form 后转发头与体，再双向中继响应。
+    /// 目标为 pass.qlit.edu.cn 时同时尝试捕获 Cookie（与 TLS 路径同一校验）。
+    async fn handle_plain_http(
+        &self,
+        mut client: TcpStream,
+        leftover: Vec<u8>,
+        request: &ParsedRequest,
+    ) -> AppResult<()> {
+        let Some((host, port, path)) = parse_plain_target(request) else {
+            let _ = client
+                .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+                .await;
+            return Ok(());
+        };
+
+        if host == TARGET_HOST {
+            if let Some(candidate) = extract_jsessionid(request) {
+                self.maybe_signal_candidate(candidate).await;
+            }
+        }
+
+        let mut upstream = match self.connect_plain_upstream(&host, port).await {
+            Some(stream) => stream,
+            None => {
+                let _ = client
+                    .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+                return Ok(());
+            }
+        };
+
+        // 读请求体（leftover 是头之后已读入的字节）；100-continue 需先回 100。
+        let mut prefixed = PrefixedStream::new(client, leftover);
+        let body = {
+            let expects_continue = request.headers.iter().any(|(k, v)| {
+                k.eq_ignore_ascii_case("expect") && v.to_lowercase().contains("100-continue")
+            });
+            if expects_continue {
+                use tokio::io::AsyncWriteExt;
+                let _ = prefixed.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await;
+                let _ = prefixed.flush().await;
+            }
+            let mut conn = BufferedConn {
+                stream: &mut prefixed,
+                buf: Vec::new(),
+            };
+            match tokio::time::timeout(REQUEST_TIMEOUT, conn.read_body(request)).await {
+                Ok(Ok(body)) => body,
+                _ => return Ok(()),
+            }
+        };
+
+        // 重写请求行与头：去掉 Proxy-* 与逐跳头，其余原样；体已缓冲，按定长发送。
+        let mut head_out = format!("{} {} HTTP/1.1\r\n", request.method, path);
+        for (name, value) in &request.headers {
+            let lower = name.to_ascii_lowercase();
+            if lower.starts_with("proxy-")
+                || matches!(
+                    lower.as_str(),
+                    "connection" | "content-length" | "transfer-encoding" | "host"
+                )
+            {
+                continue;
+            }
+            head_out.push_str(&format!("{}: {}\r\n", name, value));
+        }
+        head_out.push_str(&format!("Host: {}\r\n", format_authority(&host, port)));
+        head_out.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        head_out.push_str("\r\n");
+
+        if upstream.write_all(head_out.as_bytes()).await.is_err() {
+            return Ok(());
+        }
+        if upstream.write_all(&body).await.is_err() {
+            return Ok(());
+        }
+        let _ = upstream.flush().await;
+
+        tokio::select! {
+            _ = self.token.cancelled() => {}
+            _ = tokio::io::copy_bidirectional(&mut prefixed.inner, &mut upstream) => {}
+        }
+        Ok(())
+    }
+
+    /// 明文上游连接：有链式代理时先 CONNECT 到原代理，再直发 origin-form 请求。
+    async fn connect_plain_upstream(&self, host: &str, port: u16) -> Option<BoxStream> {
+        // 与 TLS 转发相同的上游覆写（仅测试注入 upstream_base 时生效，生产恒 None）：
+        // 目标为 QLIT 域名时改连覆写地址，避免测试连到真实域名。
+        if host == TARGET_HOST {
+            if let Some(base) = &self.upstream_base {
+                if let Some((up_host, up_port)) = parse_proxy_endpoint(base) {
+                    let stream = tokio::time::timeout(
+                        Duration::from_secs(10),
+                        TcpStream::connect((up_host.as_str(), up_port)),
+                    )
+                    .await
+                    .ok()?
+                    .ok()?;
+                    return Some(Box::pin(stream));
+                }
+            }
+        }
+        let chain = self.chain_proxy.as_deref().and_then(parse_proxy_endpoint);
+        match chain {
+            Some((chain_host, chain_port)) => {
+                let mut stream = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    TcpStream::connect((chain_host.as_str(), chain_port)),
+                )
+                .await
+                .ok()?
+                .ok()?;
+                let req = format!(
+                    "CONNECT {}:{} HTTP/1.1\r\nHost: {}:{}\r\n\r\n",
+                    host, port, host, port
+                );
+                stream.write_all(req.as_bytes()).await.ok()?;
+                let (head, rest) = read_head(&mut stream, MAX_HEAD_BYTES).await.ok()??;
+                let text = String::from_utf8_lossy(&head);
+                if !text.contains(" 200") {
+                    return None;
+                }
+                Some(Box::pin(PrefixedStream::new(stream, rest)))
+            }
+            None => {
+                let stream =
+                    tokio::time::timeout(Duration::from_secs(10), TcpStream::connect((host, port)))
+                        .await
+                        .ok()?
+                        .ok()?;
+                Some(Box::pin(stream))
+            }
+        }
+    }
+
     async fn leaf_for(&self, host: &str) -> AppResult<LeafPair> {
         if let Some(pair) = self.leaf_cache.lock().await.get(host) {
             return Ok(pair.clone());
@@ -327,27 +462,38 @@ impl MitmProxy {
         }
 
         if use_chunked {
-            loop {
+            // 终止块只写一次：正常结束写 0 块；上游出错/取消则直接关写侧，
+            // 让客户端看到截断而不是伪装成完整响应。
+            let mut terminated = false;
+            'chunks: loop {
                 let next = tokio::select! {
-                    _ = self.token.cancelled() => None,
-                    chunk = start.response.chunk() => chunk.unwrap_or_default()
+                    _ = self.token.cancelled() => break 'chunks,
+                    chunk = start.response.chunk() => chunk,
                 };
-                let Some(data) = next else {
-                    // 上游中断：发终止块后关连接（响应已部分写出，无法再补状态行）。
-                    let _ = conn.stream.write_all(b"0\r\n\r\n").await;
-                    break;
-                };
-                if data.is_empty() {
-                    continue;
+                match next {
+                    Ok(Some(data)) if !data.is_empty() => {
+                        conn.stream
+                            .write_all(format!("{:x}\r\n", data.len()).as_bytes())
+                            .await?;
+                        conn.stream.write_all(&data).await?;
+                        conn.stream.write_all(b"\r\n").await?;
+                        conn.stream.flush().await?;
+                    }
+                    Ok(Some(_)) => continue,
+                    Ok(None) => {
+                        conn.stream.write_all(b"0\r\n\r\n").await?;
+                        terminated = true;
+                        break 'chunks;
+                    }
+                    Err(_) => break 'chunks,
                 }
-                conn.stream
-                    .write_all(format!("{:x}\r\n", data.len()).as_bytes())
-                    .await?;
-                conn.stream.write_all(&data).await?;
-                conn.stream.write_all(b"\r\n").await?;
-                conn.stream.flush().await?;
             }
-            let _ = conn.stream.write_all(b"0\r\n\r\n").await;
+            if !terminated {
+                use tokio::io::AsyncWriteExt;
+                let _ = conn.stream.flush().await;
+                let _ = conn.stream.shutdown().await;
+                return Ok(());
+            }
         } else {
             let mut body: Vec<u8> = Vec::new();
             while let Some(data) = start.response.chunk().await? {
@@ -452,6 +598,8 @@ impl MitmProxy {
                         break;
                     }
                     body.extend_from_slice(&chunk);
+                    // 归还流控窗口，否则同一连接累计上传约 64KiB 后卡死。
+                    let _ = body_stream.flow_control().release_capacity(chunk.len());
                 }
                 Err(_) => {
                     body_ok = false;
@@ -525,12 +673,36 @@ impl MitmProxy {
                     return;
                 }
                 let mut builder = http::Response::builder().status(start.status);
+                // h2 禁止连接级头部（含 Connection 字段列出的头）；
+                // 漏过滤时 send_response 失败且错误被吞，客户端只收到被重置的流。
+                let mut conn_tokens: Vec<String> = Vec::new();
+                for (name, value) in &start.headers {
+                    if name.eq_ignore_ascii_case("connection") {
+                        conn_tokens.extend(
+                            value
+                                .split(',')
+                                .map(|t| t.trim().to_ascii_lowercase())
+                                .filter(|t| !t.is_empty()),
+                        );
+                    }
+                }
                 for (name, value) in &start.headers {
                     let lower = name.to_ascii_lowercase();
-                    if matches!(
-                        lower.as_str(),
-                        "content-length" | "transfer-encoding" | "connection" | "keep-alive"
-                    ) {
+                    if conn_tokens.iter().any(|t| t == &lower)
+                        || matches!(
+                            lower.as_str(),
+                            "content-length"
+                                | "transfer-encoding"
+                                | "connection"
+                                | "keep-alive"
+                                | "proxy-connection"
+                                | "proxy-authenticate"
+                                | "proxy-authorization"
+                                | "upgrade"
+                                | "te"
+                                | "trailer"
+                        )
+                    {
                         continue;
                     }
                     builder = builder.header(name.as_str(), value.as_str());
@@ -773,6 +945,67 @@ pub fn parse_request_head(head: &[u8]) -> Option<ParsedRequest> {
     })
 }
 
+/// 明文 HTTP 上游流（直连 TcpStream 或链式 CONNECT 后的 PrefixedStream）。
+trait ReadWriteStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T> ReadWriteStream for T where T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+type BoxStream = std::pin::Pin<Box<dyn ReadWriteStream>>;
+
+/// 解析明文请求的目标：绝对 URI（http://host/path）或 origin-form + Host 头。
+/// 返回 (host, port, origin-form 路径)。
+pub fn parse_plain_target(request: &ParsedRequest) -> Option<(String, u16, String)> {
+    let target = request.target.trim();
+    if target.to_ascii_lowercase().starts_with("http://")
+        || target.to_ascii_lowercase().starts_with("https://")
+    {
+        let url = url::Url::parse(target).ok()?;
+        let host = url.host_str()?.to_string();
+        let default_port = if url.scheme() == "https" { 443 } else { 80 };
+        let port = url.port().unwrap_or(default_port);
+        let mut path = url.path().to_string();
+        if path.is_empty() {
+            path = "/".to_string();
+        }
+        if let Some(query) = url.query() {
+            path.push('?');
+            path.push_str(query);
+        }
+        return Some((host, port, path));
+    }
+    // origin-form：目标取 Host 头。
+    let host_header = request
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map(|(_, v)| v.trim().to_string())?;
+    let (host, port) = if host_header.starts_with('[') {
+        parse_authority(&host_header).unwrap_or_else(|| {
+            (
+                host_header
+                    .trim_matches(|c| c == '[' || c == ']')
+                    .to_string(),
+                80,
+            )
+        })
+    } else {
+        match host_header.rsplit_once(':') {
+            Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), p.parse().unwrap_or(80)),
+            _ => (host_header, 80),
+        }
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, port, target.to_string()))
+}
+
+fn format_authority(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{}]:{}", host, port)
+    } else {
+        format!("{}:{}", host, port)
+    }
+}
+
 pub fn parse_authority(authority: &str) -> Option<(String, u16)> {
     let authority = authority.trim();
     if let Some(rest) = authority.strip_prefix('[') {
@@ -997,14 +1230,19 @@ where
             self.stream.flush().await?;
         }
 
+        request.body = self.read_body(&request).await?;
+        Ok(Some(request))
+    }
+
+    /// 按请求头读出请求体（chunked 解码或定长，上限 MAX_REQUEST_BODY）。
+    /// 供 HTTP/1.1 与明文 HTTP 转发共用；调用方负责先处理 100-continue。
+    async fn read_body(&mut self, request: &ParsedRequest) -> AppResult<Vec<u8>> {
         let is_chunked = request.headers.iter().any(|(k, v)| {
             k.eq_ignore_ascii_case("transfer-encoding") && v.to_lowercase().contains("chunked")
         });
         if is_chunked {
-            request.body = self.read_chunked_body().await?;
-            return Ok(Some(request));
+            return self.read_chunked_body().await;
         }
-
         let content_length: usize = request
             .headers
             .iter()
@@ -1020,8 +1258,7 @@ where
             }
         }
         let take = content_length.min(self.buf.len());
-        request.body = self.buf.drain(..take).collect();
-        Ok(Some(request))
+        Ok(self.buf.drain(..take).collect())
     }
 }
 
@@ -1600,6 +1837,116 @@ mod tests {
             .expect("捕获超时")
             .expect("捕获通道");
         assert_eq!(captured, "new-cookie");
+
+        token.cancel();
+        let _ = server.await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn parses_plain_targets() {
+        let abs = ParsedRequest {
+            method: "GET".into(),
+            target: "http://pass.qlit.edu.cn:8080/a/b?x=1".into(),
+            version: "HTTP/1.1".into(),
+            headers: vec![("Host".into(), "ignored.example".into())],
+            body: vec![],
+        };
+        assert_eq!(
+            parse_plain_target(&abs),
+            Some(("pass.qlit.edu.cn".into(), 8080, "/a/b?x=1".into()))
+        );
+        let origin = ParsedRequest {
+            method: "GET".into(),
+            target: "/only/path".into(),
+            version: "HTTP/1.1".into(),
+            headers: vec![("Host".into(), "example.com:8443".into())],
+            body: vec![],
+        };
+        assert_eq!(
+            parse_plain_target(&origin),
+            Some(("example.com".into(), 8443, "/only/path".into()))
+        );
+        let no_host = ParsedRequest {
+            method: "GET".into(),
+            target: "/x".into(),
+            version: "HTTP/1.1".into(),
+            headers: vec![],
+            body: vec![],
+        };
+        assert_eq!(parse_plain_target(&no_host), None);
+    }
+
+    #[tokio::test]
+    async fn plain_http_forwards_and_captures_cookie() {
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = upstream_listener.accept().await {
+                let mut buf = vec![0u8; 16384];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let mark = if text.contains("GET /a/b?x=1")
+                    && text.contains("JSESSIONID=plain-cookie-9")
+                {
+                    "origin-ok"
+                } else {
+                    "bad"
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    mark.len(),
+                    mark
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("qlit-plain-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ca = crate::auth::capture::load_or_generate(&dir).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+        let token = CancellationToken::new();
+        let (tx, rx) = oneshot::channel::<String>();
+        let proxy = Arc::new(
+            MitmProxy::new(
+                ca.issuer.clone(),
+                tx,
+                token.clone(),
+                Some(format!("http://127.0.0.1:{}", upstream_port)),
+                None,
+            )
+            .unwrap()
+            .with_validator(Arc::new(|_cookie: String| {
+                Box::pin(async move { Ok((true, "有效".to_string())) })
+            })),
+        );
+        let server = tokio::spawn(async move { proxy.serve(listener).await });
+
+        let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
+        let req = format!(
+            "GET http://pass.qlit.edu.cn:{}/a/b?x=1 HTTP/1.1\r\nHost: pass.qlit.edu.cn\r\nCookie: JSESSIONID=plain-cookie-9\r\nConnection: close\r\n\r\n",
+            upstream_port
+        );
+        client.write_all(req.as_bytes()).await.unwrap();
+        let mut received = String::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), client.read(&mut chunk)).await {
+                Ok(Ok(0)) | Err(_) => break,
+                Ok(Ok(n)) => received.push_str(&String::from_utf8_lossy(&chunk[..n])),
+                Ok(Err(_)) => break,
+            }
+        }
+        assert!(
+            received.contains("origin-ok"),
+            "明文转发应命中 origin-form，实际：{received}"
+        );
+        let captured = tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .expect("捕获超时")
+            .expect("捕获通道");
+        assert_eq!(captured, "plain-cookie-9");
 
         token.cancel();
         let _ = server.await;
