@@ -324,14 +324,15 @@ impl MitmProxy {
             }
         };
 
-        // 重写请求行与头：去掉 Proxy-* 与逐跳头，其余原样；体已缓冲，按定长发送。
+        // 重写请求行与头：去掉 Proxy-*、逐跳头与 Expect（100 已由我们回复、体已就绪），
+        // 其余原样；体已缓冲，按定长发送。
         let mut head_out = format!("{} {} HTTP/1.1\r\n", request.method, path);
         for (name, value) in &request.headers {
             let lower = name.to_ascii_lowercase();
             if lower.starts_with("proxy-")
                 || matches!(
                     lower.as_str(),
-                    "connection" | "content-length" | "transfer-encoding" | "host"
+                    "connection" | "content-length" | "transfer-encoding" | "host" | "expect"
                 )
             {
                 continue;
@@ -933,31 +934,70 @@ where
     }
 }
 
-/// 读响应头并把 Connection 头改写为 close（去掉原有的 keep-alive 等值），
-/// 返回 (改写后的头, 头后已读入的残余字节)；无响应（EOF/超限）返回 None。
+/// 按字节改写响应头：丢弃原 Connection 行（大小写不敏感），追加 Connection: close。
+/// 按字节处理避免非 UTF-8 头值（如 GBK 文件名）被有损转换改坏；其余行原样保留。
+fn rewrite_connection_close_head(head: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(head.len() + 24);
+    for line in head.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() {
+            continue;
+        }
+        let is_connection = match line.iter().position(|b| *b == b':') {
+            Some(colon) => {
+                let name = &line[..colon];
+                let name = name
+                    .split(|b| b.is_ascii_whitespace())
+                    .next()
+                    .unwrap_or(name);
+                name.eq_ignore_ascii_case(b"connection")
+            }
+            None => false,
+        };
+        if is_connection {
+            continue;
+        }
+        out.extend_from_slice(line);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"Connection: close\r\n\r\n");
+    out
+}
+
+/// 读响应头并改写 Connection 为 close，返回 (头, 头后已读入的残余字节)。
+/// 读满上限仍未见头尾时原样透传已读字节（不改写、不丢弃）；无任何字节返回 None。
 async fn read_head_rewrite_connection_close<S>(stream: &mut S) -> Option<(Vec<u8>, Vec<u8>)>
 where
     S: tokio::io::AsyncRead + Unpin,
 {
-    let (head, rest) = read_head(stream, MAX_HEAD_BYTES).await.ok()??;
-    let text = String::from_utf8_lossy(&head);
-    let mut out = String::with_capacity(text.len() + 24);
-    for line in text.lines() {
-        if line.is_empty() {
-            continue;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some(pos) = find_double_crlf(&buf) {
+            let (head, rest) = buf.split_at(pos + 4);
+            return Some((rewrite_connection_close_head(head), rest.to_vec()));
         }
-        if line
-            .split_once(':')
-            .map(|(name, _)| name.trim().eq_ignore_ascii_case("connection"))
-            .unwrap_or(false)
-        {
-            continue;
+        if buf.len() > MAX_HEAD_BYTES {
+            return Some((buf, Vec::new()));
         }
-        out.push_str(line);
-        out.push_str("\r\n");
+        match stream.read(&mut chunk).await {
+            Ok(0) => {
+                return if buf.is_empty() {
+                    None
+                } else {
+                    Some((buf, Vec::new()))
+                }
+            }
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(_) => {
+                return if buf.is_empty() {
+                    None
+                } else {
+                    Some((buf, Vec::new()))
+                }
+            }
+        }
     }
-    out.push_str("Connection: close\r\n\r\n");
-    Some((out.into_bytes(), rest))
 }
 
 fn find_double_crlf(buf: &[u8]) -> Option<usize> {
@@ -1090,9 +1130,10 @@ pub fn extract_jsessionid(request: &ParsedRequest) -> Option<String> {
 }
 
 fn is_forward_excluded_header(name: &str) -> bool {
+    // expect：代理已替客户端回过 100 且体已就绪，转发给上游会多出一个 100 中间响应。
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "host" | "content-length" | "connection" | "proxy-connection"
+        "host" | "content-length" | "connection" | "proxy-connection" | "expect"
     )
 }
 
@@ -2040,5 +2081,34 @@ mod tests {
             "不应残留 keep-alive：{head_text:?}"
         );
         assert_eq!(rest, b"hello");
+    }
+    #[test]
+    fn rewrite_connection_close_preserves_non_utf8_header_bytes() {
+        // GBK 编码文件名（非 UTF-8）：按字节处理不得改坏。
+        let gbk_name: [u8; 4] = [0xCE, 0xC4, 0xBC, 0xFE];
+        let mut head = Vec::new();
+        head.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
+        head.extend_from_slice(b"Content-Disposition: attachment; filename=");
+        head.extend_from_slice(&gbk_name);
+        head.extend_from_slice(b"\r\nCONNECTION: keep-alive\r\n\r\n");
+        let out = rewrite_connection_close_head(&head);
+        assert!(
+            out.windows(4).any(|w| w == gbk_name.as_slice()),
+            "GBK 文件名字节应原样保留：{:?}",
+            String::from_utf8_lossy(&out)
+        );
+        let text = String::from_utf8_lossy(&out).to_string();
+        assert!(
+            text.contains("Connection: close"),
+            "应改写为 Connection: close：{text:?}"
+        );
+        assert!(
+            !text.to_ascii_lowercase().contains("keep-alive"),
+            "不应残留 keep-alive：{text:?}"
+        );
+        assert!(
+            text.contains("Content-Disposition"),
+            "其他头应保留：{text:?}"
+        );
     }
 }
