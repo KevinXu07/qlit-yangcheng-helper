@@ -43,3 +43,10 @@
 
 Python、requests、mitmproxy、PyInstaller、.NET / WinUI 3、Flet / Flutter 引擎
 均不再包含。旧版 `THIRD_PARTY_NOTICES.md` 中的对应条目不再适用于 V2。
+
+## 字体与插画素材（济南校区试用版）
+
+| 素材 | 来源 | 许可证 |
+| --- | --- | --- |
+| Barlow SemiCondensed SemiBold (`src/assets/fonts/`) | 济南校区试用版 assets/fonts | SIL Open Font License 1.1（全文见同目录 `Barlow-OFL.txt`） |
+| 校园昼夜插画 `src/assets/campus/*.webp` | 济南校区试用版 assets/campus | 随试用版以 GPL-3.0 分发（见其 LICENSE） |
