@@ -170,6 +170,21 @@ export const useAuthStore = defineStore("auth", () => {
     capturing.value = false;
     if (result.valid) {
       sessionValid.value = true;
+      // 同步乐观置为已存储：页面守卫（工作台/总览）读 session.stored 判断连接状态，
+      // 若等 refreshStatus() 的 IPC 返回期间切页，会误判未连接并被弹回连接页。
+      const secret = result.session ?? "";
+      session.value = {
+        stored: true,
+        masked:
+          secret.length > 12
+            ? `${secret.slice(0, 4)}…${secret.slice(-4)}`
+            : secret
+              ? `已存储（${secret.length} 字符）`
+              : session.value.masked,
+        persisted: result.persisted,
+        backend: session.value.backend || app.boot?.secure_store || "",
+      };
+      app.updateSession(session.value);
       void refreshStatus()
         .then(() => loadSnapshot().catch(() => undefined))
         .catch(() => undefined);

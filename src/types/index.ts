@@ -99,6 +99,8 @@ export interface CaptureResult {
   valid: boolean;
   detail: string;
   persisted: boolean;
+  /** 抓取校验通过时带回凭据原文，供连接页自动填入确认；其余为空。 */
+  session: string;
 }
 
 export interface BootstrapInfo {

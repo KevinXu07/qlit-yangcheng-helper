@@ -173,6 +173,7 @@ pub async fn run_capture(
                     valid: false,
                     detail: err.message.clone(),
                     persisted: false,
+                    session: String::new(),
                 },
                 state,
             )
@@ -295,6 +296,7 @@ async fn execute(
                 valid: false,
                 detail: "已取消自动抓取，系统设置已恢复。".into(),
                 persisted: false,
+                session: String::new(),
             },
             TaskState::Cancelled,
         )),
@@ -307,6 +309,7 @@ async fn execute(
                     timeout_secs
                 ),
                 persisted: false,
+                session: String::new(),
             },
             TaskState::Error,
         )),
@@ -322,6 +325,7 @@ async fn execute(
                         valid: false,
                         detail: format!("已捕获凭据但校验未通过：{}。请重新登录后重试。", detail),
                         persisted: false,
+                        session: String::new(),
                     },
                     TaskState::Error,
                 ));
@@ -344,6 +348,7 @@ async fn execute(
                     valid: true,
                     detail,
                     persisted,
+                    session: candidate.clone(),
                 },
                 TaskState::Done,
             ))

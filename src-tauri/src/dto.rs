@@ -502,6 +502,10 @@ pub struct CaptureResult {
     pub valid: bool,
     pub detail: String,
     pub persisted: bool,
+    /// 本次抓取到且校验通过的凭据原文，仅用于前端连接页自动填入输入框确认；
+    /// 不进入日志、配置文件或持久化存储（落盘走安全存储）。
+    #[serde(default)]
+    pub session: String,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]

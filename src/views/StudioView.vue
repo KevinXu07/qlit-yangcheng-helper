@@ -687,11 +687,16 @@ async function retryLoad(): Promise<void> {
 }
 
 onMounted(() => {
-  if (!auth.demo && !auth.session.stored) {
-    void router.replace("/connect");
-    return;
-  }
   void (async () => {
+    // 守卫兜底：本地状态可能落后于后端（如抓取刚成功、状态刷新未返回），
+    // 跳转连接页前先同步一次登录状态，避免误判未连接。
+    if (!auth.demo && !auth.session.stored) {
+      await auth.refreshStatus().catch(() => undefined);
+      if (!auth.demo && !auth.session.stored) {
+        void router.replace("/connect");
+        return;
+      }
+    }
     await studio.ensureLoaded().catch(() => undefined);
     localInputs.value = view.value
       ? cloneInputs(view.value.inputs)

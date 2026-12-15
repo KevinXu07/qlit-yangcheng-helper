@@ -18,6 +18,8 @@ const dialog = useDialog();
 
 const manualOpen = ref(false);
 const raw = ref("");
+/** 最近一次自动抓取填入的凭据（已在后端校验并存储）；确认时不再重复联网校验。 */
+const capturedSession = ref("");
 const resultText = ref("");
 const resultTone = ref<"ok" | "muted" | "err">("muted");
 const validating = ref(false);
@@ -51,6 +53,18 @@ async function validateManual(): Promise<void> {
     resultTone.value = "err";
     return;
   }
+  // 自动填入的凭据后端已校验并存储，直接确认进入（避免重复请求与网络抖动）。
+  if (
+    capturedSession.value &&
+    raw.value.trim() === capturedSession.value &&
+    auth.session.stored
+  ) {
+    raw.value = "";
+    capturedSession.value = "";
+    resultText.value = "";
+    afterConnected();
+    return;
+  }
   validating.value = true;
   resultText.value = "校验中…";
   resultTone.value = "muted";
@@ -58,6 +72,7 @@ async function validateManual(): Promise<void> {
     const result = await auth.importSession(raw.value);
     if (result.valid) {
       raw.value = "";
+      capturedSession.value = "";
       resultText.value = "";
       afterConnected();
     } else {
@@ -106,11 +121,24 @@ async function removeCa(): Promise<void> {
   }
 }
 
-// 自动抓取成功同样走连接成功路径（校验已在后端完成）。
+// 自动抓取成功：把凭据自动填入手动输入框并停留确认（不直接跳页）。
+// 凭据此时已在后端校验通过并存入安全存储；点「校验并使用」走与手动导入
+// 相同的确认路径（按 auto_goto_studio 决定落点），也可直接离开，后端凭据已生效。
 watch(
   () => auth.captureResult,
   (result) => {
-    if (result?.valid) afterConnected();
+    if (!result?.valid) return;
+    manualOpen.value = true;
+    if (result.session) {
+      raw.value = result.session;
+      capturedSession.value = result.session;
+    }
+    resultText.value = result.session
+      ? "已捕获并自动填入（已存入安全存储）。确认无误后点「校验并使用」进入，或直接离开本页。"
+      : "连接成功";
+    resultTone.value = "ok";
+    studio.view = null;
+    studio.showToast("success", "连接成功");
   },
 );
 </script>
