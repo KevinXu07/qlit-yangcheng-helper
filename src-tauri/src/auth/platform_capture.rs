@@ -10,7 +10,9 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{AppError, AppResult, ErrorCode};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use crate::error::ErrorCode;
+use crate::error::{AppError, AppResult};
 
 pub const CA_CN: &str = "QLIT Capture CA";
 /// CA 序列号（十六进制大写），用于 Windows 删除证书。
