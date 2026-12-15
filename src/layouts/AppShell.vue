@@ -1,14 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   BookOpen,
   Contrast,
+  Copy,
   LayoutDashboard,
+  Minus,
   Moon,
   NotebookPen,
   Settings as SettingsIcon,
+  Square,
   Sun,
+  X,
 } from "lucide-vue-next";
 
 import Toaster from "../components/Toaster.vue";
@@ -115,6 +120,52 @@ async function capsuleClick(): Promise<void> {
   }
 }
 
+/* ── 窗口边框（沉浸式标题栏）──
+ * Windows/Linux：去原生装饰，自绘最小化/最大化/关闭，顶部栏空白处拖拽移动窗口。
+ * macOS：overlay 标题样式保留原生红绿灯，品牌区留出其位置，同样支持拖拽。
+ */
+const win = getCurrentWindow();
+const isMac = computed(() => app.boot?.os === "macos");
+const showWindowControls = computed(() => !isMac.value);
+const maximized = ref(false);
+
+async function syncMaximized(): Promise<void> {
+  try {
+    maximized.value = await win.isMaximized();
+  } catch {
+    maximized.value = false;
+  }
+}
+
+function startDrag(event: MouseEvent): void {
+  if (event.button !== 0) return;
+  // 按钮/导航/输入区不触发拖拽，保证点击照常工作。
+  const target = event.target as HTMLElement;
+  if (target.closest("button, a, input, select, textarea")) return;
+  void win.startDragging().catch(() => undefined);
+}
+
+function onTopbarDblClick(event: MouseEvent): void {
+  const target = event.target as HTMLElement;
+  if (target.closest("button, a, input, select, textarea")) return;
+  void win.toggleMaximize().then(syncMaximized).catch(() => undefined);
+}
+
+onMounted(async () => {
+  try {
+    if (isMac.value) {
+      await win.setTitleBarStyle("overlay");
+    } else {
+      await win.setDecorations(false);
+    }
+  } catch {
+    // 权限不可用时保持原生边框，界面仍可用。
+  }
+  await syncMaximized();
+  window.addEventListener("resize", syncMaximized);
+});
+onUnmounted(() => window.removeEventListener("resize", syncMaximized));
+
 function onKeydown(event: KeyboardEvent): void {
   if (!event.altKey || event.ctrlKey || event.metaKey) return;
   const index = Number(event.key) - 1;
@@ -132,7 +183,12 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 <template>
   <div class="shell">
     <Toaster />
-    <header class="topbar">
+    <header
+      class="topbar"
+      :class="{ mac: isMac }"
+      @mousedown="startDrag"
+      @dblclick="onTopbarDblClick"
+    >
       <button type="button" class="brand" @click="selectItem('/')">
         <BookOpen :size="26" :stroke-width="1.6" class="brand-icon" />
         <span class="brand-name">养成教育助手</span>
@@ -186,6 +242,37 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
           <component :is="themeIcon" :size="20" :stroke-width="1.6" />
         </button>
       </div>
+
+      <div v-if="showWindowControls" class="window-controls">
+        <button
+          type="button"
+          class="win-btn"
+          title="最小化"
+          aria-label="最小化"
+          @click="win.minimize().catch(() => undefined)"
+        >
+          <Minus :size="16" :stroke-width="1.8" />
+        </button>
+        <button
+          type="button"
+          class="win-btn"
+          :title="maximized ? '还原' : '最大化'"
+          :aria-label="maximized ? '还原' : '最大化'"
+          @click="win.toggleMaximize().then(syncMaximized).catch(() => undefined)"
+        >
+          <Copy v-if="maximized" :size="14" :stroke-width="1.8" />
+          <Square v-else :size="14" :stroke-width="1.8" />
+        </button>
+        <button
+          type="button"
+          class="win-btn win-close"
+          title="关闭"
+          aria-label="关闭"
+          @click="win.close().catch(() => undefined)"
+        >
+          <X :size="17" :stroke-width="1.8" />
+        </button>
+      </div>
     </header>
 
     <main class="main" tabindex="-1">
@@ -208,8 +295,16 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 36px;
+  padding: 0 0 0 36px;
   background: var(--bg);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* macOS overlay：红绿灯占左上角约 70px，品牌区右移避让；右端保持原有 36px 边距。 */
+.topbar.mac {
+  padding-left: 96px;
+  padding-right: 36px;
 }
 
 .brand {
@@ -316,6 +411,42 @@ html[data-reduce-motion="1"] .busy-dot {
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
+  margin-right: 10px;
+}
+
+.topbar.mac .top-right {
+  margin-right: 0;
+}
+
+/* 自绘窗口按钮（Windows/Linux）：贴右边缘，悬停底色，关闭键悬停红色。 */
+.window-controls {
+  display: flex;
+  align-items: stretch;
+  align-self: stretch;
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+.win-btn {
+  width: 46px;
+  border: none;
+  background: transparent;
+  color: var(--text-soft);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.win-btn:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.win-btn.win-close:hover {
+  background: var(--seal);
+  color: #ffffff;
 }
 
 .capsule {
@@ -383,7 +514,12 @@ html[data-reduce-motion="1"] .busy-dot {
 
 @media (max-width: 760px) {
   .topbar {
-    padding: 0 16px;
+    padding-left: 16px;
+  }
+
+  .topbar.mac {
+    padding-left: 80px;
+    padding-right: 16px;
   }
 
   .brand-name {
