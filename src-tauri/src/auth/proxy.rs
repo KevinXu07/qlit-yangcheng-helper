@@ -64,6 +64,8 @@ impl MitmProxy {
     ) -> AppResult<Self> {
         let mut builder = reqwest::Client::builder()
             .use_rustls_tls()
+            // MITM 必须原样透传 3xx：跟随意重定向会吞掉登录跳转，页面直接卡死。
+            .redirect(reqwest::redirect::Policy::none())
             // 不设总超时：流式响应可能长于 30 秒，由空闲超时与取消令牌控制。
             .connect_timeout(Duration::from_secs(10));
         match &chain_proxy {
@@ -1447,6 +1449,157 @@ mod tests {
             .expect("捕获超时")
             .expect("捕获通道");
         assert_eq!(captured, "h2-cookie-456");
+
+        token.cancel();
+        let _ = server.await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mitm_h2_redirect_is_passed_through_and_new_cookie_captured() {
+        // 上游：第 1 个请求回 302，第 2 个请求回 200 并回显 Cookie。
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            for i in 0..2 {
+                let Ok((mut stream, _)) = upstream_listener.accept().await else {
+                    return;
+                };
+                let mut buf = vec![0u8; 16384];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let response = if i == 0 {
+                    "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                } else {
+                    let mark = if text.contains("JSESSIONID=new-cookie") {
+                        "saw-cookie"
+                    } else {
+                        "no-cookie"
+                    };
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        mark.len(),
+                        mark
+                    )
+                };
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let dir =
+            std::env::temp_dir().join(format!("qlit-mitm-h2-redirect-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ca = crate::auth::capture::load_or_generate(&dir).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+        let token = CancellationToken::new();
+        let (tx, rx) = oneshot::channel::<String>();
+        let proxy = Arc::new(
+            MitmProxy::new(
+                ca.issuer.clone(),
+                tx,
+                token.clone(),
+                Some(format!("http://127.0.0.1:{}", upstream_port)),
+                None,
+            )
+            .unwrap()
+            .with_validator(Arc::new(|cookie: String| {
+                Box::pin(async move {
+                    if cookie == "new-cookie" {
+                        Ok((true, "有效".to_string()))
+                    } else {
+                        Ok((false, "已过期（SSO 未返回 Authorization）".to_string()))
+                    }
+                })
+            })),
+        );
+        let server = tokio::spawn(async move { proxy.serve(listener).await });
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(CertificateDer::from(ca.cert_der.clone()))
+            .expect("add ca");
+        #[allow(deprecated)]
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let mut client_config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("protocol versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        client_config.alpn_protocols = vec![b"h2".to_vec()];
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client_config));
+
+        let mut plain = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
+        plain
+            .write_all(
+                b"CONNECT pass.qlit.edu.cn:443 HTTP/1.1\r\nHost: pass.qlit.edu.cn:443\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut resp: Vec<u8> = Vec::new();
+        while !resp.ends_with(b"\r\n\r\n") {
+            let mut b = [0u8; 1];
+            plain.read_exact(&mut b).await.unwrap();
+            resp.push(b[0]);
+        }
+
+        let tls = connector
+            .connect(upstream_name(TARGET_HOST), plain)
+            .await
+            .unwrap();
+        let (mut send_request, connection) = h2::client::handshake(tls).await.unwrap();
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+
+        // 第一跳：旧 Cookie → 期望原样 302（不被 MITM 跟随吞掉）。
+        std::future::poll_fn(|cx| send_request.poll_ready(cx))
+            .await
+            .unwrap();
+        let request = http::Request::builder()
+            .method("GET")
+            .uri("https://pass.qlit.edu.cn/start")
+            .header("cookie", "JSESSIONID=old-cookie")
+            .body(())
+            .unwrap();
+        let (response, _stream) = send_request.send_request(request, true).unwrap();
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), 302, "302 应透传给客户端");
+        assert_eq!(
+            response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok()),
+            Some("/final")
+        );
+
+        // 第二跳：新 Cookie 且校验通过 → 200 且被捕获。
+        std::future::poll_fn(|cx| send_request.poll_ready(cx))
+            .await
+            .unwrap();
+        let request = http::Request::builder()
+            .method("GET")
+            .uri("https://pass.qlit.edu.cn/final")
+            .header("cookie", "JSESSIONID=new-cookie")
+            .body(())
+            .unwrap();
+        let (response, _stream) = send_request.send_request(request, true).unwrap();
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), 200);
+        let (_parts, mut body) = response.into_parts();
+        let mut text = String::new();
+        while let Some(frame) = body.data().await {
+            let chunk = frame.unwrap();
+            text.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        assert!(text.contains("saw-cookie"));
+
+        let captured = tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .expect("捕获超时")
+            .expect("捕获通道");
+        assert_eq!(captured, "new-cookie");
 
         token.cancel();
         let _ = server.await;
