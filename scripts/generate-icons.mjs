@@ -4,6 +4,7 @@
  * 用法：node scripts/generate-icons.mjs
  *
  * 设计要求：深蓝圆角底 + 白色打开的书本轮廓，小尺寸下仍可辨识。
+ * 注：现用图标改自原项目母版（scripts/app-icon-master.png），请用 generate-icons-from-source.mjs 重新生成；本脚本保留作备选绘制。
  */
 import { deflateSync } from "node:zlib";
 import { mkdirSync, writeFileSync } from "node:fs";
