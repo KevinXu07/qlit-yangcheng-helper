@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "qlit-yangcheng-helper",
+  "productName": "QLIT养成教育助手",
   "version": "2.0.0",
   "identifier": "cn.kevinxu.qlit-yangcheng-helper",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "QLIT 养成教育助手",
+        "title": "QLIT养成教育助手",
         "width": 1180,
         "height": 780,
         "minWidth": 960,
@@ -46,6 +46,9 @@
       "icons/icon.ico"
     ],
     "windows": {
+      "wix": {
+        "language": "zh-CN"
+      },
       "nsis": {
         "installMode": "currentUser",
         "displayLanguageSelector": false,
