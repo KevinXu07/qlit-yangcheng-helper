@@ -340,6 +340,11 @@ impl MitmProxy {
         }
         head_out.push_str(&format!("Host: {}\r\n", format_authority(&host, port)));
         head_out.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        // 每连接只处理一个请求：上游按 Connection: close 在响应后关连接，
+        // 我们随之关客户端连接，浏览器自行对下一个请求重开代理连接。
+        // （不能双向中继到 EOF：浏览器会跨域名复用这条代理连接，
+        //   后续绝对 URI 请求会被原样发给第一个请求的上游、且不再抓 Cookie。）
+        head_out.push_str("Connection: close\r\n");
         head_out.push_str("\r\n");
 
         if upstream.write_all(head_out.as_bytes()).await.is_err() {
@@ -352,7 +357,7 @@ impl MitmProxy {
 
         tokio::select! {
             _ = self.token.cancelled() => {}
-            _ = tokio::io::copy_bidirectional(&mut prefixed.inner, &mut upstream) => {}
+            _ = tokio::io::copy(&mut upstream, &mut prefixed.inner) => {}
         }
         Ok(())
     }

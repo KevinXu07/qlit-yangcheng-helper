@@ -103,6 +103,29 @@ pub async fn update_install(
         .try_lock()
         .map_err(|_| AppError::new(ErrorCode::UpdateError, "已有更新任务正在进行"))?;
 
+    // 更新安装可能直接退出进程（不经过 RunEvent::Exit）：此时若有抓取在跑，
+    // 系统代理/CA 来不及清理。安装前拒绝并发抓取与生成/提交。
+    if crate::auth::platform_capture::load_state(&state.data_dir).is_some() {
+        return Err(AppError::new(
+            ErrorCode::TaskRunning,
+            "自动抓取正在进行，请等抓取结束后再安装更新",
+        ));
+    }
+    {
+        let guard = state.studio.lock().await;
+        if matches!(
+            guard.stage,
+            crate::studio::service::Stage::Generating | crate::studio::service::Stage::Submitting
+        ) || guard.gen_token.is_some()
+            || guard.sub_token.is_some()
+        {
+            return Err(AppError::new(
+                ErrorCode::TaskRunning,
+                "工作台任务正在运行，请等任务结束后再安装更新",
+            ));
+        }
+    }
+
     let settings = state.settings_snapshot();
     let updater = build_builder(&app, &settings.update_endpoint)?
         .build()

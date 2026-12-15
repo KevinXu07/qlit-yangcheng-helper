@@ -76,7 +76,14 @@ pub struct StudioInputs {
     pub reseed: u32,
 }
 
+/// 工作台状态代际：每次新建 StudioState（切换账号/示例模式/重置）递增。
+/// 后台任务开始时记下当前代际，每次写回前比对；代际不一致说明状态已被新账号
+/// 的状态替换（cancel_all 只停任务、不阻止其收尾写回），必须丢弃旧任务结果，
+/// 防止旧账号生成/提交内容灌进新账号条目、把阶段切到 Review/Done。
+static NEXT_STUDIO_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 pub struct StudioState {
+    pub epoch: u64,
     pub stage: Stage,
     pub inputs: StudioInputs,
     pub plan: Vec<PlanItem>,
@@ -97,6 +104,7 @@ impl StudioState {
     pub fn new(settings: &AppSettings) -> Self {
         let today = chrono::Local::now().date_naive();
         Self {
+            epoch: NEXT_STUDIO_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             stage: Stage::Config,
             inputs: StudioInputs {
                 start: today - chrono::Duration::days(13),
@@ -569,7 +577,7 @@ pub fn runtime_ai(settings: &AppSettings, key: &str) -> crate::dto::AiConfig {
 
 pub async fn run_generate(app: AppHandle, ctx: SvcCtx) {
     // 取出本次要用的计划/历史/配置（锁外执行生成）。
-    let (plan, history, cfg, term_name, ai_caller) = {
+    let (plan, history, cfg, term_name, ai_caller, epoch) = {
         let mut guard = ctx.state.lock().await;
         if guard.stage != Stage::Config {
             return;
@@ -619,7 +627,14 @@ pub async fn run_generate(app: AppHandle, ctx: SvcCtx) {
             .as_ref()
             .map(|s| s.term_name.clone())
             .unwrap_or_default();
-        (guard.plan.clone(), history, cfg, term_name, ai_caller)
+        (
+            guard.plan.clone(),
+            history,
+            cfg,
+            term_name,
+            ai_caller,
+            guard.epoch,
+        )
     };
     emit_studio(&app, &stage_event(Stage::Generating));
 
@@ -651,7 +666,8 @@ pub async fn run_generate(app: AppHandle, ctx: SvcCtx) {
         tokio::spawn(async move {
             {
                 let mut guard = state.lock().await;
-                if index < guard.entries.len() {
+                // 代际已变（账号切换清空了状态）时丢弃旧任务结果，不写新状态。
+                if guard.epoch == epoch && index < guard.entries.len() {
                     guard.entries[index] = entry.clone();
                 }
             }
@@ -702,6 +718,10 @@ pub async fn run_generate(app: AppHandle, ctx: SvcCtx) {
 
     {
         let mut guard = ctx.state.lock().await;
+        if guard.epoch != epoch {
+            // 状态已被新账号替换：旧生成结果全部丢弃（cancel_all 只停任务，收尾仍会走到这里）。
+            return;
+        }
         for (i, e) in result.into_iter().enumerate() {
             if i < guard.entries.len() && !guard.entries[i].ok() {
                 guard.entries[i] = e;
@@ -729,7 +749,7 @@ pub async fn run_generate(app: AppHandle, ctx: SvcCtx) {
 // ──────────────────────── 重生成 ────────────────────────
 
 pub async fn run_regenerate(app: AppHandle, ctx: SvcCtx, index: usize, hint: String) {
-    let (mut plan, entries, history, cfg, term_name, ai_caller) = {
+    let (mut plan, entries, history, cfg, term_name, ai_caller, epoch) = {
         let mut guard = ctx.state.lock().await;
         if guard.stage != Stage::Review || index >= guard.plan.len() {
             return;
@@ -764,6 +784,7 @@ pub async fn run_regenerate(app: AppHandle, ctx: SvcCtx, index: usize, hint: Str
                 .map(|s| s.term_name.clone())
                 .unwrap_or_default(),
             ai_caller,
+            guard.epoch,
         )
     };
     emit_studio(
@@ -800,10 +821,11 @@ pub async fn run_regenerate(app: AppHandle, ctx: SvcCtx, index: usize, hint: Str
         // 仅当计划项仍是重生成开始时的那一天才写回：期间计划若已被重建
         // （日期/顺序变了），旧结果按下标写回会与新计划错位，直接丢弃。
         let expected_date = plan.get(index).map(|p| p.date.clone());
-        let still_same = match (&expected_date, guard.plan.get(index)) {
-            (Some(date), Some(current)) => &current.date == date,
-            _ => false,
-        };
+        let still_same = guard.epoch == epoch
+            && match (&expected_date, guard.plan.get(index)) {
+                (Some(date), Some(current)) => &current.date == date,
+                _ => false,
+            };
         if still_same {
             if index < guard.entries.len() {
                 guard.entries[index] = entry;
@@ -879,7 +901,7 @@ pub async fn run_submit(
     interval: f64,
     retry: u32,
 ) {
-    let (todo, entries_snapshot, filled, override_existing) = {
+    let (todo, entries_snapshot, filled, override_existing, epoch) = {
         let mut guard = ctx.state.lock().await;
         if !matches!(guard.stage, Stage::Review | Stage::Done) {
             return;
@@ -907,6 +929,7 @@ pub async fn run_submit(
             guard.entries.clone(),
             guard.filled_map(),
             guard.inputs.override_existing,
+            guard.epoch,
         )
     };
     emit_studio(&app, &stage_event(Stage::Submitting));
@@ -932,6 +955,14 @@ pub async fn run_submit(
     let total_todo = todo.len();
 
     for (pos, &i) in todo.iter().enumerate() {
+        // 状态已换代（切换账号/示例模式）：立即停，别把旧任务结果写进新状态，
+        // 也别再往任何账号继续提交（cancel_all 已取消令牌，这里再兜一层）。
+        {
+            let guard = ctx.state.lock().await;
+            if guard.epoch != epoch {
+                return;
+            }
+        }
         if token.is_cancelled() {
             let mut guard = ctx.state.lock().await;
             for &j in &todo {
@@ -947,6 +978,9 @@ pub async fn run_submit(
         };
         {
             let mut guard = ctx.state.lock().await;
+            if guard.epoch != epoch {
+                return;
+            }
             if i < guard.submit_status.len() {
                 guard.submit_status[i] = "running".into();
             }
@@ -986,6 +1020,9 @@ pub async fn run_submit(
             let outcome: AppResult<(bool, String)> = if ctx.demo {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 let mut guard = ctx.state.lock().await;
+                if guard.epoch != epoch {
+                    return;
+                }
                 guard.demo_submit_count += 1;
                 let count = guard.demo_submit_count;
                 drop(guard);
@@ -1046,6 +1083,9 @@ pub async fn run_submit(
                         // 鉴权失效后整批停止：其余条目保持未提交。
                         {
                             let mut guard = ctx.state.lock().await;
+                            if guard.epoch != epoch {
+                                return;
+                            }
                             if i < guard.submit_status.len() {
                                 guard.submit_status[i] = "fail".into();
                                 guard.submit_errors[i] = reason.clone();
@@ -1066,6 +1106,9 @@ pub async fn run_submit(
 
         {
             let mut guard = ctx.state.lock().await;
+            if guard.epoch != epoch {
+                return;
+            }
             if i < guard.submit_status.len() {
                 // 取消时中断的条目可能已在上面被标记为 fail（auth 路径），其余按结果落定。
                 if guard.submit_status[i] != "fail" || success {
@@ -1110,6 +1153,9 @@ pub async fn run_submit(
 
     let skip_n = {
         let guard = ctx.state.lock().await;
+        if guard.epoch != epoch {
+            return;
+        }
         guard.entries.iter().filter(|e| e.skip).count()
     };
     let summary = StudioSummary {
@@ -1119,6 +1165,9 @@ pub async fn run_submit(
     };
     {
         let mut guard = ctx.state.lock().await;
+        if guard.epoch != epoch {
+            return;
+        }
         guard.summary = Some(summary.clone());
         guard.stage = Stage::Done;
         guard.sub_token = None;
@@ -1214,5 +1263,13 @@ mod tests {
         assert!(gen.is_cancelled());
         assert!(sub.is_cancelled());
         assert!(state.gen_token.is_none() && state.sub_token.is_none());
+    }
+    #[test]
+    fn new_states_get_distinct_epochs() {
+        let settings = AppSettings::default();
+        let a = StudioState::new(&settings);
+        let b = StudioState::new(&settings);
+        assert_ne!(a.epoch, b.epoch);
+        assert!(b.epoch > a.epoch);
     }
 }

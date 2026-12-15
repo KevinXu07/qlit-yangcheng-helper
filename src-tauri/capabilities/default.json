@@ -13,7 +13,8 @@
       "allow": [
         { "path": "$APPDATA/**" },
         { "path": "$LOCALAPPDATA/**" },
-        { "path": "$HOME/**" }
+        { "path": "$APPLOCALDATA/**" },
+        { "path": "$APPLOG/**" }
       ]
     }
   ]

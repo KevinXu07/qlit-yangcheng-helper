@@ -202,6 +202,14 @@ async fn execute(
 
     // 先恢复可能因上次异常退出残留在系统里的代理设置。
     platform_capture::recover_leftover(&ctx.data_dir);
+    // 恢复失败不得继续：否则 snapshot() 会把指向死端口的残留代理当成“原代理”
+    // 存档，抓完再写回死端口。快照仍在即中止本次抓取，提示用户处理。
+    if platform_capture::load_state(&ctx.data_dir).is_some() {
+        return Err(AppError::new(
+            ErrorCode::Storage,
+            "上次抓取的系统代理设置未能恢复，已中止本次抓取以免覆盖恢复快照。请检查系统代理设置（网络设置中代理应指向可用地址）后重试，或重启应用。",
+        ));
+    }
 
     let ca = load_or_generate(&ctx.data_dir)?;
     platform_capture::install_capture_ca(&ca.pem_path)?;

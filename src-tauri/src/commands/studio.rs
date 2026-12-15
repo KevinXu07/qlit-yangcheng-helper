@@ -56,7 +56,11 @@ async fn ensure_snapshot(state: &AppState) -> AppResult<()> {
             if guard.snapshot.is_none() {
                 guard.snapshot = Some(snap);
                 guard.snapshot_error = String::new();
-                guard.build_plan();
+                // 非 Config 阶段（提交后快照被清、再次进入时）只存快照不重建计划：
+                // 重建会换掉 plan 的日期/顺序，而 entries 还是旧计划的下标内容，界面随即错位。
+                if guard.stage == Stage::Config {
+                    guard.build_plan();
+                }
             }
             Ok(())
         }
@@ -158,6 +162,12 @@ pub async fn studio_set_inputs(
     let end = parse_date(&inputs.end)?;
     {
         let mut guard = state.studio.lock().await;
+        if guard.stage != Stage::Config {
+            return Err(AppError::new(
+                ErrorCode::TaskRunning,
+                "当前不在计划阶段，修改输入请先返回修改计划",
+            ));
+        }
         guard.inputs.start = start;
         guard.inputs.end = end;
         guard.inputs.skip_weekend = inputs.skip_weekend;
@@ -190,6 +200,12 @@ pub async fn studio_reseed(app: AppHandle, state: State<'_, AppState>) -> AppRes
     ensure_snapshot(&state).await?;
     {
         let mut guard = state.studio.lock().await;
+        if guard.stage != Stage::Config {
+            return Err(AppError::new(
+                ErrorCode::TaskRunning,
+                "当前不在计划阶段，换一批排期请先返回修改计划",
+            ));
+        }
         guard.inputs.reseed += 1;
         guard.build_plan();
     }
@@ -379,18 +395,21 @@ pub async fn studio_retry_failed(
                 "正在提交中，请等待完成或先取消",
             ));
         }
-        if guard.stage == Stage::Done {
-            guard.stage = Stage::Review;
-        } else if guard.stage != Stage::Review {
+        if !matches!(guard.stage, Stage::Done | Stage::Review) {
             return Err(AppError::new(ErrorCode::TaskRunning, "当前不在结果阶段"));
         }
-        guard
+        let failed: Vec<usize> = guard
             .submit_status
             .iter()
             .enumerate()
             .filter(|(_, s)| *s == "fail")
             .map(|(i, _)| i)
-            .collect()
+            .collect();
+        // 没有失败项时不切阶段（避免 Done 被无意义地切回 Review）。
+        if !failed.is_empty() && guard.stage == Stage::Done {
+            guard.stage = Stage::Review;
+        }
+        failed
     };
     if failed.is_empty() {
         return Ok(());

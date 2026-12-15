@@ -91,7 +91,7 @@ function confirmStartCapture(): void {
   dialog.warning({
     title: "开始自动抓取",
     content:
-      "将把系统代理临时设为 127.0.0.1，并在当前用户证书库安装本地 CA，仅解密 pass.qlit.edu.cn 的流量。结束或取消后恢复代理并移除证书。请先完全退出微信（含托盘）。",
+      "将把系统代理临时设为 127.0.0.1，并在当前用户证书库安装本地 CA，仅解密 pass.qlit.edu.cn 的流量。结束或取消后恢复代理并移除证书。安装/移除证书时可能弹出系统安全确认框，请点击「是」（确认框可能被本窗口挡住）。请先完全退出微信（含托盘）。",
     positiveText: "开始抓取",
     negativeText: "取消",
     onPositiveClick: async () => {

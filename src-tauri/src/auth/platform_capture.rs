@@ -384,26 +384,63 @@ pub fn install_ca(pem_path: &Path) -> AppResult<()> {
     check_status(&output, "安装抓取证书到当前用户根证书存储")
 }
 
+/// 查证书是否在指定范围的根存储中（-store 不存在时退出码非 0；
+/// 而 -delstore 对不存在项也返回 0，不能据此判断删除成功）。
+#[cfg(target_os = "windows")]
+fn cert_exists(user_scope: bool, key: &str) -> bool {
+    let mut cmd = command("certutil");
+    cmd.arg("-store");
+    if user_scope {
+        cmd.arg("-user");
+    }
+    match cmd.args(["Root", key]).output() {
+        Ok(out) => out.status.success(),
+        Err(_) => false,
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub fn remove_ca() -> AppResult<()> {
-    // 先删用户存储（本版装入处；序列号优先、名称兜底），再兼容旧版整机残留；
-    // 全部失败才报错，界面不得显示“已清除”。
+    // 先查后删、删后复查：先用户存储（本版装入处；序列号优先、名称兜底），
+    // 再兼容旧版整机残留。任何一处确认删除（或本来就不存在）即视为已清理；
+    // 存在却删不掉（或复查仍在）才报错，界面不得显示“已清除”。
     let mut last_err: Option<AppError> = None;
+    let mut found_anywhere = false;
     for user_scope in [true, false] {
         for key in [CA_SERIAL_HEX, CA_CN] {
+            if !cert_exists(user_scope, key) {
+                continue;
+            }
+            found_anywhere = true;
             let mut cmd = command("certutil");
             cmd.arg("-delstore");
             if user_scope {
                 cmd.arg("-user");
             }
             match cmd.args(["Root", key]).output() {
-                Ok(out) => match check_status(&out, "移除抓取证书") {
-                    Ok(()) => return Ok(()),
-                    Err(err) => last_err = Some(err),
-                },
-                Err(err) => last_err = Some(AppError::from(err)),
+                Ok(out) => {
+                    if let Err(err) = check_status(&out, "移除抓取证书") {
+                        last_err = Some(err);
+                        continue;
+                    }
+                }
+                Err(err) => {
+                    last_err = Some(AppError::from(err));
+                    continue;
+                }
             }
+            if !cert_exists(user_scope, key) {
+                return Ok(());
+            }
+            last_err = Some(AppError::new(
+                crate::error::ErrorCode::Storage,
+                "抓取证书删除后仍存在于根证书存储",
+            ));
         }
+    }
+    if !found_anywhere {
+        // 两个存储里都没有（已删过或从未安装）：幂等清理成功。
+        return Ok(());
     }
     Err(last_err.unwrap_or_else(|| {
         AppError::new(
