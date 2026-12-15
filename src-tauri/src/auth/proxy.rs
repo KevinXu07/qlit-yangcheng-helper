@@ -174,10 +174,21 @@ impl MitmProxy {
                 return Ok(());
             }
         };
-        let result = self.handle_tls_requests(&mut tls).await;
-        // 优雅关闭：发出 close_notify，避免客户端把正常结束当成截断错误。
-        let _ = tls.shutdown().await;
-        result
+        let negotiated_h2 = tls
+            .get_ref()
+            .1
+            .alpn_protocol()
+            .map(|alpn| alpn == b"h2")
+            .unwrap_or(false);
+        if negotiated_h2 {
+            // h2 连接由 Connection 自己管理关闭（含 GOAWAY）。
+            self.clone().handle_h2(tls).await
+        } else {
+            let result = self.handle_tls_requests(&mut tls).await;
+            // 优雅关闭：发出 close_notify，避免客户端把正常结束当成截断错误。
+            let _ = tls.shutdown().await;
+            result
+        }
     }
 
     async fn passthrough(
@@ -363,6 +374,197 @@ impl MitmProxy {
         Ok(())
     }
 
+    /// 校验候选凭据并在通过时结束本次抓取（HTTP/1.1 与 HTTP/2 共用）。
+    async fn maybe_signal_candidate(&self, cookie: String) {
+        match (self.validate.clone())(cookie.clone()).await {
+            Ok((true, _)) => {
+                let sender = self.captured.lock().take();
+                if let Some(sender) = sender {
+                    let _ = sender.send(cookie);
+                }
+            }
+            Ok((false, detail)) => {
+                tracing::info!(target: "capture", "捕获到候选凭据但校验未通过，继续等待：{}", detail);
+            }
+            Err(err) => {
+                tracing::warn!(target: "capture", "候选凭据校验异常，继续等待：{}", err.message);
+            }
+        }
+    }
+
+    /// HTTP/2 解密处理：按流读取请求，转发上游后以 h2 帧回写。
+    async fn handle_h2<S>(self: Arc<Self>, stream: S) -> AppResult<()>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        let mut conn = match h2::server::handshake(stream).await {
+            Ok(conn) => conn,
+            Err(_) => return Ok(()),
+        };
+        loop {
+            tokio::select! {
+                _ = self.token.cancelled() => break,
+                next = conn.accept() => {
+                    let Some(Ok((request, respond))) = next else {
+                        break;
+                    };
+                    let proxy = self.clone();
+                    tokio::spawn(async move {
+                        proxy.handle_h2_stream(request, respond).await;
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_h2_stream(
+        &self,
+        request: http::Request<h2::RecvStream>,
+        mut respond: h2::server::SendResponse<bytes::Bytes>,
+    ) {
+        let (parts, mut body_stream) = request.into_parts();
+        let method = parts.method.as_str().to_string();
+        let target = parts
+            .uri
+            .path_and_query()
+            .map(|pq| pq.as_str().to_string())
+            .unwrap_or_else(|| "/".to_string());
+        let headers: Vec<(String, String)> = parts
+            .headers
+            .iter()
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|v| (name.as_str().to_string(), v.to_string()))
+            })
+            .collect();
+        let mut body: Vec<u8> = Vec::new();
+        let mut body_ok = true;
+        while let Some(frame) = body_stream.data().await {
+            match frame {
+                Ok(chunk) => {
+                    if body.len() + chunk.len() > MAX_REQUEST_BODY {
+                        body_ok = false;
+                        break;
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                Err(_) => {
+                    body_ok = false;
+                    break;
+                }
+            }
+        }
+        if !body_ok {
+            let _ = respond.send_response(
+                http::Response::builder()
+                    .status(413)
+                    .body(())
+                    .unwrap_or_else(|_| http::Response::new(())),
+                true,
+            );
+            return;
+        }
+        let parsed = ParsedRequest {
+            method: method.clone(),
+            target: target.clone(),
+            version: "HTTP/2.0".to_string(),
+            headers: headers.clone(),
+            body,
+        };
+        let candidate = extract_jsessionid(&parsed);
+        {
+            use std::sync::atomic::Ordering;
+            if self.decrypted_log_count.fetch_add(1, Ordering::Relaxed) < 25 {
+                let path_only = target.split('?').next().unwrap_or("");
+                tracing::info!(
+                    target: "capture",
+                    "解密请求(h2) {} {} cookie={}",
+                    method,
+                    path_only,
+                    if candidate.is_some() { "有" } else { "无" }
+                );
+            }
+        }
+
+        match self.forward_start(&parsed).await {
+            Ok(mut start) => {
+                // h2 响应体缓冲后一次写出（上游仍是普通 HTTPS 请求）。
+                let mut resp_body: Vec<u8> = Vec::new();
+                let mut stream_err = false;
+                if !method.eq_ignore_ascii_case("HEAD") {
+                    loop {
+                        match start.response.chunk().await {
+                            Ok(Some(chunk)) => {
+                                if resp_body.len() + chunk.len() > MAX_RESPONSE_BODY {
+                                    stream_err = true;
+                                    break;
+                                }
+                                resp_body.extend_from_slice(&chunk);
+                            }
+                            Ok(None) => break,
+                            Err(_) => {
+                                stream_err = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if stream_err {
+                    let _ = respond.send_response(
+                        http::Response::builder()
+                            .status(502)
+                            .body(())
+                            .unwrap_or_else(|_| http::Response::new(())),
+                        true,
+                    );
+                    return;
+                }
+                let mut builder = http::Response::builder().status(start.status);
+                for (name, value) in &start.headers {
+                    let lower = name.to_ascii_lowercase();
+                    if matches!(
+                        lower.as_str(),
+                        "content-length" | "transfer-encoding" | "connection" | "keep-alive"
+                    ) {
+                        continue;
+                    }
+                    builder = builder.header(name.as_str(), value.as_str());
+                }
+                let response = builder.body(()).unwrap_or_else(|_| http::Response::new(()));
+                let end = resp_body.is_empty();
+                if let Ok(mut send_stream) = respond.send_response(response, end) {
+                    if !end {
+                        let _ = send_stream.send_data(bytes::Bytes::from(resp_body), true);
+                    }
+                }
+            }
+            Err(err) => {
+                let path_only = target.split('?').next().unwrap_or("");
+                tracing::warn!(
+                    target: "capture",
+                    "转发失败(h2) {} {}：{}",
+                    method,
+                    path_only,
+                    err.message
+                );
+                let _ = respond.send_response(
+                    http::Response::builder()
+                        .status(502)
+                        .body(())
+                        .unwrap_or_else(|_| http::Response::new(())),
+                    true,
+                );
+            }
+        }
+
+        if let Some(cookie) = candidate {
+            self.maybe_signal_candidate(cookie).await;
+        }
+    }
+
     async fn handle_tls_requests<S>(&self, stream: &mut S) -> AppResult<()>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -427,21 +629,7 @@ impl MitmProxy {
             }
 
             if let Some(cookie) = candidate {
-                // 只有校验通过的凭据才结束抓取；残留旧 Cookie 校验失败时继续等待。
-                match (self.validate.clone())(cookie.clone()).await {
-                    Ok((true, _)) => {
-                        let sender = self.captured.lock().take();
-                        if let Some(sender) = sender {
-                            let _ = sender.send(cookie);
-                        }
-                    }
-                    Ok((false, detail)) => {
-                        tracing::info!(target: "capture", "捕获到候选凭据但校验未通过，继续等待：{}", detail);
-                    }
-                    Err(err) => {
-                        tracing::warn!(target: "capture", "候选凭据校验异常，继续等待：{}", err.message);
-                    }
-                }
+                self.maybe_signal_candidate(cookie).await;
             }
             if close_after {
                 break;
@@ -517,7 +705,7 @@ fn server_config(cert_der: Vec<u8>, key_der: Vec<u8>) -> AppResult<Arc<rustls::S
             PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key_der)),
         )
         .map_err(|e| AppError::new(ErrorCode::Internal, format!("TLS 服务配置失败：{}", e)))?;
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
 
@@ -1137,6 +1325,128 @@ mod tests {
             .expect("捕获超时")
             .expect("捕获通道");
         assert_eq!(captured, "test-cookie-123");
+
+        token.cancel();
+        let _ = server.await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mitm_h2_tunnel_captures_cookie_and_forwards() {
+        // 上游（明文 mock）：回显是否收到 Cookie。
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = upstream_listener.accept().await {
+                let mut buf = vec![0u8; 16384];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let mark = if text.contains("JSESSIONID=h2-cookie-456") {
+                    "saw-cookie"
+                } else {
+                    "no-cookie"
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}",
+                    mark.len(),
+                    mark
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("qlit-mitm-h2-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ca = crate::auth::capture::load_or_generate(&dir).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+        let token = CancellationToken::new();
+        let (tx, rx) = oneshot::channel::<String>();
+        let proxy = Arc::new(
+            MitmProxy::new(
+                ca.issuer.clone(),
+                tx,
+                token.clone(),
+                Some(format!("http://127.0.0.1:{}", upstream_port)),
+                None,
+            )
+            .unwrap()
+            .with_validator(Arc::new(|_cookie: String| {
+                Box::pin(async move { Ok((true, "有效".to_string())) })
+            })),
+        );
+        let server = tokio::spawn(async move { proxy.serve(listener).await });
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(CertificateDer::from(ca.cert_der.clone()))
+            .expect("add ca");
+        #[allow(deprecated)]
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let mut client_config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("protocol versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        client_config.alpn_protocols = vec![b"h2".to_vec()];
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client_config));
+
+        let mut plain = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
+        plain
+            .write_all(
+                b"CONNECT pass.qlit.edu.cn:443 HTTP/1.1\r\nHost: pass.qlit.edu.cn:443\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut resp: Vec<u8> = Vec::new();
+        while !resp.ends_with(b"\r\n\r\n") {
+            let mut b = [0u8; 1];
+            plain.read_exact(&mut b).await.unwrap();
+            resp.push(b[0]);
+        }
+        assert!(
+            String::from_utf8_lossy(&resp).contains("200"),
+            "CONNECT 应成功"
+        );
+
+        let tls = connector
+            .connect(upstream_name(TARGET_HOST), plain)
+            .await
+            .unwrap();
+        let (mut send_request, connection) = h2::client::handshake(tls).await.unwrap();
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+
+        std::future::poll_fn(|cx| send_request.poll_ready(cx))
+            .await
+            .unwrap();
+        let request = http::Request::builder()
+            .method("GET")
+            .uri("https://pass.qlit.edu.cn/student/mobile/sso_pt_yangchengjy/index.jsp")
+            .header("cookie", "JSESSIONID=h2-cookie-456")
+            .body(())
+            .unwrap();
+        let (response, _send_stream) = send_request.send_request(request, true).unwrap();
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), 200);
+        let (_parts, mut body) = response.into_parts();
+        let mut text = String::new();
+        while let Some(frame) = body.data().await {
+            let chunk = frame.unwrap();
+            text.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        assert!(
+            text.contains("saw-cookie"),
+            "h2 转发应携带 Cookie，实际：{text}"
+        );
+
+        let captured = tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .expect("捕获超时")
+            .expect("捕获通道");
+        assert_eq!(captured, "h2-cookie-456");
 
         token.cancel();
         let _ = server.await;

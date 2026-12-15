@@ -3106,8 +3106,11 @@ dependencies = [
 name = "qlit-yangcheng-helper"
 version = "2.0.0"
 dependencies = [
+ "bytes",
  "chrono",
+ "h2",
  "hex",
+ "http",
  "keyring",
  "md-5",
  "parking_lot",
