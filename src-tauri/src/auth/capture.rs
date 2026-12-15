@@ -344,9 +344,11 @@ async fn execute(
                 ));
             }
             let persisted = ctx.vault.set_campus_session(&candidate);
-            // 新账号凭据生效：工作台快照必须失效，避免串用旧账号数据。
+            // 新账号凭据生效：先取消进行中的生成/提交，再使工作台快照失效，
+            // 避免串用旧账号数据、旧任务继续往旧账号提交。
             {
                 let mut guard = ctx.studio.lock().await;
+                guard.cancel_all();
                 *guard = crate::studio::service::StudioState::new(&ctx.settings);
             }
             let detail = if persisted {

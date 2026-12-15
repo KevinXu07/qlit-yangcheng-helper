@@ -54,7 +54,8 @@ impl Default for GenConfig {
 
 impl GenConfig {
     pub fn temperature(&self) -> f64 {
-        (0.75 + 0.30 * self.creativity.clamp(0.0, 1.0) * 100.0).round() / 100.0
+        // 0.75（稳妥）～1.05（多变），先线性再四舍五入到两位小数。
+        ((0.75 + 0.30 * self.creativity.clamp(0.0, 1.0)) * 100.0).round() / 100.0
     }
 
     pub fn ai_enabled(&self, base: &str, model: &str) -> bool {
@@ -502,7 +503,9 @@ impl PlanStrategy {
 }
 
 pub fn parse_iso_date(s: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(&s[..s.len().min(10)], "%Y-%m-%d").ok()
+    // 按字符截取前 10 个字符（字节切片在多字节字符边界会 panic）。
+    let prefix: String = s.chars().take(10).collect();
+    NaiveDate::parse_from_str(&prefix, "%Y-%m-%d").ok()
 }
 
 pub fn build_plan(

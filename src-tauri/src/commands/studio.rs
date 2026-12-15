@@ -17,8 +17,10 @@ use crate::studio::service::{
 };
 
 /// 凭据变更（导入/清除/抓取成功）后使工作台快照失效，避免串用上一账号数据。
+/// 先取消进行中的生成/提交，否则旧任务会继续往旧账号提交。
 pub async fn invalidate_studio(state: &AppState) {
     let mut guard = state.studio.lock().await;
+    guard.cancel_all();
     *guard = StudioState::new(&state.settings_snapshot());
 }
 
@@ -270,6 +272,9 @@ pub async fn studio_regenerate_attention(
         guard.attention_indices(state.settings_snapshot().sim_threshold)
     };
     let ctx = build_ctx(&state);
+    // 并发上限服从设置（workers），避免需留意项多时瞬间打出大量请求触发限流。
+    let workers = state.settings_snapshot().workers.max(1) as usize;
+    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(workers));
     for index in attention {
         let should = {
             let guard = state.studio.lock().await;
@@ -278,7 +283,11 @@ pub async fn studio_regenerate_attention(
         if should {
             let ctx_clone = ctx.clone();
             let app_clone = app.clone();
+            let semaphore = semaphore.clone();
             tauri::async_runtime::spawn(async move {
+                let Ok(_permit) = semaphore.acquire_owned().await else {
+                    return;
+                };
                 run_regenerate(app_clone, ctx_clone, index, String::new()).await;
             });
         }
@@ -362,7 +371,19 @@ pub async fn studio_retry_failed(
     let settings = state.settings_snapshot();
     let failed: Vec<usize> = {
         let mut guard = state.studio.lock().await;
-        guard.stage = Stage::Review;
+        // 防双提交：提交中/生成中拒绝；且仅 Done 时切回 Review（Review 保持）。
+        if matches!(guard.stage, Stage::Submitting | Stage::Generating) || guard.sub_token.is_some()
+        {
+            return Err(AppError::new(
+                ErrorCode::TaskRunning,
+                "正在提交中，请等待完成或先取消",
+            ));
+        }
+        if guard.stage == Stage::Done {
+            guard.stage = Stage::Review;
+        } else if guard.stage != Stage::Review {
+            return Err(AppError::new(ErrorCode::TaskRunning, "当前不在结果阶段"));
+        }
         guard
             .submit_status
             .iter()

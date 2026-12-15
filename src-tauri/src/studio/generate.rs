@@ -429,6 +429,7 @@ async fn run_group(
                 ..Entry::new(plan[i].date.clone(), plan[i].category.clone())
             };
             let mut avoid: Vec<String>;
+            let mut rewrite_failed = false;
             for attempt in 0..=cfg.max_retries {
                 let others = shared.others_for(i, history_pairs);
                 let (hard, soft) = quality_check(&mut best, &plan[i], cfg, &others);
@@ -484,9 +485,15 @@ async fn run_group(
                     }
                     Err(err) => {
                         on_log(format!("    重写失败：{}", preview(&err.message, 120)));
+                        rewrite_failed = true;
                         break;
                     }
                 }
+            }
+            if rewrite_failed {
+                // 重写请求失败且保留的是带硬伤的旧稿：必须标注，否则不会进「需留意」。
+                best.notes
+                    .insert(0, "重写失败，已保留上一版内容".to_string());
             }
             if !best.ok() {
                 best = make_template(plan, i, "AI 返回内容为空，使用模板", rnd);

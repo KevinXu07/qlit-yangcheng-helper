@@ -124,6 +124,16 @@ impl StudioState {
         }
     }
 
+    /// 取消进行中的生成/提交（账号切换、重置状态前调用，防止旧任务继续写旧账号）。
+    pub fn cancel_all(&mut self) {
+        if let Some(token) = self.gen_token.take() {
+            token.cancel();
+        }
+        if let Some(token) = self.sub_token.take() {
+            token.cancel();
+        }
+    }
+
     pub fn seed(&self) -> u64 {
         let base = format!(
             "{}|{}|{}|{}",
@@ -199,14 +209,32 @@ impl StudioState {
         None
     }
 
+    /// Config 阶段按当前计划重置条目，保证计划与条目同序同长。
+    fn reset_entries_for_plan(&mut self) {
+        if self.stage != Stage::Config {
+            return;
+        }
+        self.entries = self
+            .plan
+            .iter()
+            .map(|p| crate::studio::Entry::new(p.date.clone(), p.category.clone()))
+            .collect();
+        self.edited = vec![false; self.plan.len()];
+        self.submit_status = vec![String::new(); self.plan.len()];
+        self.submit_errors = vec![String::new(); self.plan.len()];
+        self.summary = None;
+    }
+
     pub fn build_plan(&mut self) {
         let Some(snap) = &self.snapshot else {
             self.plan = Vec::new();
+            self.reset_entries_for_plan();
             return;
         };
         let days = self.compute_days();
         if days.is_empty() || snap.categories.is_empty() {
             self.plan = Vec::new();
+            self.reset_entries_for_plan();
             return;
         }
         let existing: HashMap<String, i64> = snap
@@ -229,6 +257,7 @@ impl StudioState {
             }
         }
         self.plan = plan;
+        self.reset_entries_for_plan();
     }
 
     pub fn attention_indices(&self, threshold: f64) -> Vec<usize> {
@@ -767,15 +796,24 @@ pub async fn run_regenerate(app: AppHandle, ctx: SvcCtx, index: usize, hint: Str
 
     {
         let mut guard = ctx.state.lock().await;
-        if index < guard.entries.len() {
-            guard.entries[index] = entry;
-        }
-        if index < guard.edited.len() {
-            guard.edited[index] = false;
-        }
         guard.rewriting.remove(&index);
-        if index < guard.plan.len() {
-            guard.plan[index] = plan[index].clone();
+        // 仅当计划项仍是重生成开始时的那一天才写回：期间计划若已被重建
+        // （日期/顺序变了），旧结果按下标写回会与新计划错位，直接丢弃。
+        let expected_date = plan.get(index).map(|p| p.date.clone());
+        let still_same = match (&expected_date, guard.plan.get(index)) {
+            (Some(date), Some(current)) => &current.date == date,
+            _ => false,
+        };
+        if still_same {
+            if index < guard.entries.len() {
+                guard.entries[index] = entry;
+            }
+            if index < guard.edited.len() {
+                guard.edited[index] = false;
+            }
+            if index < guard.plan.len() {
+                guard.plan[index] = plan[index].clone();
+            }
         }
     }
     emit_studio(
@@ -805,6 +843,35 @@ async fn sleep_interruptible(token: &CancellationToken, secs: f64) {
     }
 }
 
+/// 选择本次提交的条目下标：越界下标丢弃、重复下标去重，
+/// 跳过已标记跳过与内容不完整（取消生成留下的空条目）的条目，
+/// 避免前端列表过期时 panic 或把空内容提交到校园系统。
+pub fn select_todo(entries: &[crate::studio::Entry], indices: Option<&[usize]>) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push_if_submittable = |out: &mut Vec<usize>, i: usize| {
+        if i < entries.len() && seen.insert(i) {
+            let entry = &entries[i];
+            if !entry.skip && entry.ok() {
+                out.push(i);
+            }
+        }
+    };
+    match indices {
+        Some(list) => {
+            for &i in list {
+                push_if_submittable(&mut out, i);
+            }
+        }
+        None => {
+            for i in 0..entries.len() {
+                push_if_submittable(&mut out, i);
+            }
+        }
+    }
+    out
+}
+
 pub async fn run_submit(
     app: AppHandle,
     ctx: SvcCtx,
@@ -817,16 +884,11 @@ pub async fn run_submit(
         if !matches!(guard.stage, Stage::Review | Stage::Done) {
             return;
         }
-        let todo: Vec<usize> = match indices {
-            Some(list) => list,
-            None => guard
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| !e.skip)
-                .map(|(i, _)| i)
-                .collect(),
-        };
+        // 已有提交在跑时拒绝第二轮（防双击重试产生两个提交循环、令牌被覆盖）。
+        if guard.sub_token.is_some() {
+            return;
+        }
+        let todo = select_todo(&guard.entries, indices.as_deref());
         if todo.is_empty() {
             return;
         }
@@ -879,7 +941,10 @@ pub async fn run_submit(
             }
             break;
         }
-        let entry = &entries_snapshot[i];
+        // select_todo 已过滤越界，这里再防御性取用，避免任何路径下 panic（release 为 abort）。
+        let Some(entry) = entries_snapshot.get(i) else {
+            continue;
+        };
         {
             let mut guard = ctx.state.lock().await;
             if i < guard.submit_status.len() {
@@ -1117,5 +1182,37 @@ mod tests {
         assert_eq!(s1, s2);
         state.inputs.reseed += 1;
         assert_ne!(state.seed(), s1);
+    }
+    #[test]
+    fn select_todo_filters_bounds_skip_empty_and_dupes() {
+        fn entry(skip: bool, ok: bool) -> crate::studio::Entry {
+            let mut e = crate::studio::Entry::new("2026-12-01".into(), "类别".into());
+            if ok {
+                e.xwjl = "行为".into();
+                e.zjfs = "总结".into();
+            }
+            e.skip = skip;
+            e
+        }
+        let entries = vec![entry(false, true), entry(true, true), entry(false, false)];
+        // 越界、跳过、空内容、重复下标全部剔除
+        assert_eq!(select_todo(&entries, Some(&[0, 1, 2, 99, 0])), vec![0]);
+        // 全部提交：仅可提交条目
+        assert_eq!(select_todo(&entries, None), vec![0]);
+        assert!(select_todo(&[], None).is_empty());
+    }
+
+    #[test]
+    fn cancel_all_cancels_tokens() {
+        let settings = AppSettings::default();
+        let mut state = StudioState::new(&settings);
+        let gen = CancellationToken::new();
+        let sub = CancellationToken::new();
+        state.gen_token = Some(gen.clone());
+        state.sub_token = Some(sub.clone());
+        state.cancel_all();
+        assert!(gen.is_cancelled());
+        assert!(sub.is_cancelled());
+        assert!(state.gen_token.is_none() && state.sub_token.is_none());
     }
 }

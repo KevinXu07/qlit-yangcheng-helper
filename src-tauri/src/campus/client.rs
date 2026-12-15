@@ -62,7 +62,12 @@ pub fn sign(parts: &[&str]) -> String {
 
 fn jwt_pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"setItem\("Authorization",\s*"(eyJ[^"]+)""#).expect("jwt regex"))
+    // 与 session.rs 探活正则保持一致（引号/空格容忍、捕获组 1 为 JWT），
+    // 避免探活判定有效而登录时取不到短 JWT 又反过来清凭据。
+    RE.get_or_init(|| {
+        Regex::new(r#"setItem\(\s*["']Authorization["']\s*,\s*["'](eyJ[^"']+)["']\s*\)"#)
+            .expect("jwt regex")
+    })
 }
 
 /// 服务端把业务数据 JSON 序列化后塞进 message 字段；对应旧版 `_resolve`。
