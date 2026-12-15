@@ -226,7 +226,13 @@ async fn execute(
             return Err(AppError::from(err));
         }
     };
-    let port = listener.local_addr().map_err(AppError::from)?.port();
+    let port = match listener.local_addr() {
+        Ok(addr) => addr.port(),
+        Err(err) => {
+            cleanup(&ctx.data_dir, &snapshot).await;
+            return Err(AppError::from(err));
+        }
+    };
 
     if let Err(err) = platform_capture::apply_proxy(&snapshot, port) {
         cleanup(&ctx.data_dir, &snapshot).await;
@@ -258,13 +264,20 @@ async fn execute(
         tracing::info!(target: "capture", "上游链式代理：{}", proxy_url);
     }
     let validator = make_validator(chain_proxy.clone());
-    let proxy = MitmProxy::new(
+    // 代理已生效后构造失败也必须清理现场（恢复系统代理 + 移除证书），否则整机断网。
+    let proxy = match MitmProxy::new(
         ca.issuer.clone(),
         tx,
         proxy_token.clone(),
         None,
         chain_proxy,
-    )?
+    ) {
+        Ok(proxy) => proxy,
+        Err(err) => {
+            cleanup(&ctx.data_dir, &snapshot).await;
+            return Err(err);
+        }
+    }
     .with_validator(validator);
     let proxy = Arc::new(proxy);
     let server = tokio::spawn(async move { proxy.serve(listener).await });
@@ -420,12 +433,27 @@ async fn cleanup(data_dir: &Path, snapshot: &platform_capture::PlatformSnapshot)
     // 恢复系统设置与删除证书互不依赖，并行执行以缩短停止耗时。
     let restore_task = tokio::task::spawn_blocking(move || platform_capture::restore(&snapshot));
     let remove_task = tokio::task::spawn_blocking(platform_capture::remove_capture_ca);
-    match restore_task.await {
-        Ok(Ok(())) => tracing::info!(target: "capture", "系统代理设置已恢复"),
-        Ok(Err(err)) => tracing::warn!(target: "capture", "恢复系统代理设置失败：{}", err.message),
-        Err(err) => tracing::warn!(target: "capture", "恢复任务异常：{}", err),
+    let restored = match restore_task.await {
+        Ok(Ok(())) => {
+            tracing::info!(target: "capture", "系统代理设置已恢复");
+            true
+        }
+        Ok(Err(err)) => {
+            tracing::warn!(target: "capture", "恢复系统代理设置失败：{}", err.message);
+            false
+        }
+        Err(err) => {
+            tracing::warn!(target: "capture", "恢复任务异常：{}", err);
+            false
+        }
+    };
+    // 恢复失败时保留快照：下次启动 recover_leftover 会继续尝试，
+    // 且下次抓取开始时会先恢复，避免把死端口当成“原代理”存档。
+    if restored {
+        platform_capture::clear_state(&data_dir);
+    } else {
+        tracing::warn!(target: "capture", "崩溃恢复快照已保留，将在下次启动时重试恢复");
     }
-    platform_capture::clear_state(&data_dir);
     match remove_task.await {
         Ok(Ok(())) => {}
         Ok(Err(err)) => tracing::warn!(target: "capture", "移除抓取证书失败：{}", err.message),

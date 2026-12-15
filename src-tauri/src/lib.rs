@@ -127,6 +127,17 @@ pub fn run() {
             commands::studio::set_demo,
             commands::studio::demo_mode,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            // 正常退出时兜底清理抓取残留（系统代理 + 本地 CA）：
+            // 抓取中关窗口不再把整机代理指向已停监听的本地端口。
+            // 无残留快照时 recover_leftover 直接返回；强杀/panic=abort 仍靠下次启动恢复。
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    let data_dir = state.data_dir.clone();
+                    crate::auth::platform_capture::recover_leftover(&data_dir);
+                }
+            }
+        });
 }

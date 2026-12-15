@@ -370,8 +370,15 @@ pub fn readback_summary() -> String {
 
 #[cfg(target_os = "windows")]
 pub fn install_ca(pem_path: &Path) -> AppResult<()> {
+    // -user：只装当前用户根存储（无需管理员，也不影响整机其他账户）。
     let output = command("certutil")
-        .args(["-addstore", "-f", "Root", &pem_path.display().to_string()])
+        .args([
+            "-addstore",
+            "-user",
+            "-f",
+            "Root",
+            &pem_path.display().to_string(),
+        ])
         .output()
         .map_err(AppError::from)?;
     check_status(&output, "安装抓取证书到当前用户根证书存储")
@@ -379,17 +386,31 @@ pub fn install_ca(pem_path: &Path) -> AppResult<()> {
 
 #[cfg(target_os = "windows")]
 pub fn remove_ca() -> AppResult<()> {
-    // 先按序列号删，失败再按名称删；都失败也视为已清理（best effort，调用方记日志）。
-    for key in [CA_SERIAL_HEX, CA_CN] {
-        let output = command("certutil")
-            .args(["-delstore", "Root", key])
-            .output()
-            .map_err(AppError::from)?;
-        if output.status.success() {
-            return Ok(());
+    // 先删用户存储（本版装入处；序列号优先、名称兜底），再兼容旧版整机残留；
+    // 全部失败才报错，界面不得显示“已清除”。
+    let mut last_err: Option<AppError> = None;
+    for user_scope in [true, false] {
+        for key in [CA_SERIAL_HEX, CA_CN] {
+            let mut cmd = command("certutil");
+            cmd.arg("-delstore");
+            if user_scope {
+                cmd.arg("-user");
+            }
+            match cmd.args(["Root", key]).output() {
+                Ok(out) => match check_status(&out, "移除抓取证书") {
+                    Ok(()) => return Ok(()),
+                    Err(err) => last_err = Some(err),
+                },
+                Err(err) => last_err = Some(AppError::from(err)),
+            }
         }
     }
-    Ok(())
+    Err(last_err.unwrap_or_else(|| {
+        AppError::new(
+            crate::error::ErrorCode::Storage,
+            "未能移除抓取证书（用户与整机根存储均未删除成功）",
+        )
+    }))
 }
 
 // ──────────────────────── macOS ────────────────────────
@@ -623,11 +644,19 @@ pub fn install_ca(pem_path: &Path) -> AppResult<()> {
 #[cfg(target_os = "macos")]
 pub fn remove_ca() -> AppResult<()> {
     let keychain = login_keychain()?;
-    let _ = command("security")
+    let output = command("security")
         .args(["delete-certificate", "-c", CA_CN, &keychain])
         .output()
         .map_err(AppError::from)?;
-    Ok(())
+    if output.status.success() {
+        return Ok(());
+    }
+    // 证书本不在钥匙串中（已删过）视为已清理；其余失败如实报错。
+    let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+    if stderr.contains("could not be found") || stderr.contains("not found") {
+        return Ok(());
+    }
+    check_status(&output, "移除抓取证书")
 }
 
 // ──────────────────────── 通用分发 ────────────────────────
@@ -795,8 +824,17 @@ pub fn save_state(data_dir: &Path, snapshot: &PlatformSnapshot) -> AppResult<()>
     std::fs::create_dir_all(data_dir)?;
     let body = serde_json::to_string_pretty(snapshot)?;
     let tmp = state_path(data_dir).with_extension("json.tmp");
-    std::fs::write(&tmp, body)?;
+    write_synced(&tmp, body.as_bytes())?;
     std::fs::rename(&tmp, state_path(data_dir))?;
+    Ok(())
+}
+
+/// 写文件并刷盘（崩溃恢复快照不能是半截文件）。
+pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
     Ok(())
 }
 
@@ -810,16 +848,31 @@ pub fn clear_state(data_dir: &Path) {
 }
 
 /// 启动时若发现上次抓取异常退出留下的快照，尝试恢复并清除。
+/// 恢复失败时**保留快照**，下次启动继续重试，避免代理永久停在死端口且快照丢失。
 pub fn recover_leftover(data_dir: &Path) {
     let Some(snapshot) = load_state(data_dir) else {
         return;
     };
-    match restore(&snapshot) {
-        Ok(()) => tracing::warn!(target: "capture", "已恢复上次异常退出留下的代理设置"),
-        Err(err) => tracing::warn!(target: "capture", "恢复上次代理设置失败：{}", err.message),
+    let restored = match restore(&snapshot) {
+        Ok(()) => {
+            tracing::warn!(target: "capture", "已恢复上次异常退出留下的代理设置");
+            true
+        }
+        Err(err) => {
+            tracing::warn!(
+                target: "capture",
+                "恢复上次代理设置失败（快照保留，下次启动重试）：{}",
+                err.message
+            );
+            false
+        }
+    };
+    if let Err(err) = remove_capture_ca() {
+        tracing::warn!(target: "capture", "移除上次抓取证书失败：{}", err.message);
     }
-    let _ = remove_capture_ca();
-    clear_state(data_dir);
+    if restored {
+        clear_state(data_dir);
+    }
 }
 
 #[cfg(test)]
