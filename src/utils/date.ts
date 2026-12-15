@@ -36,6 +36,18 @@ export function daysAgoTs(days: number): number {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate() - days).getTime();
 }
 
+/**
+ * 按日历天数偏移（本地构造器进位），避免毫秒加减跨夏令时边界差一天。
+ * 导出给工作台快捷日期范围用。
+ */
+export function addDaysYmd(ymd: string, days: number): string {
+  const ts = tsFromYmd(ymd);
+  if (ts == null) return ymd;
+  const date = new Date(ts);
+  date.setDate(date.getDate() + days);
+  return ymdFromTs(date.getTime());
+}
+
 export function formatBytes(value: number): string {
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KiB`;

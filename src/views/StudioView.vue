@@ -42,7 +42,7 @@ import { useAppStore } from "../stores/app";
 import { useAuthStore } from "../stores/auth";
 import { useStudioStore } from "../stores/studio";
 import type { StudioEntry, StudioInputs } from "../types";
-import { tsFromYmd, ymdFromTs } from "../utils/date";
+import { addDaysYmd, tsFromYmd, ymdFromTs } from "../utils/date";
 
 const app = useAppStore();
 const auth = useAuthStore();
@@ -219,9 +219,11 @@ const weekendsInRange = computed(() => {
   const s = tsFromYmd(inputs.start);
   if (s == null) return 0;
   let n = 0;
+  const cursor = new Date(s);
   for (let i = 0; i < Math.max(rangeDays.value, 0); i++) {
-    const wd = (new Date(s + i * 86400000).getDay() + 6) % 7;
+    const wd = (cursor.getDay() + 6) % 7;
     if (wd >= 5) n++;
+    cursor.setDate(cursor.getDate() + 1);
   }
   return n;
 });
@@ -231,7 +233,7 @@ function termStartStr(): string {
     .map((r) => r.rq.slice(0, 10))
     .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
     .sort();
-  return dates[0] ?? ymdFromTs(todayDate().getTime() - 60 * 86400000);
+  return dates[0] ?? addDaysYmd(ymdFromTs(todayDate().getTime()), -60);
 }
 
 function isQuickSelected(days: number | null): boolean {
@@ -247,7 +249,7 @@ function quickRange(days: number | null): void {
   mutateInputs((i) => {
     i.end = today;
     i.start = days
-      ? ymdFromTs(todayDate().getTime() - (days - 1) * 86400000)
+      ? addDaysYmd(today, -(days - 1))
       : termStartStr();
   });
 }

@@ -115,7 +115,7 @@ const lastFilledRel = computed(() => {
 const missed14 = computed(() => {
   let missed = 0;
   for (let i = 0; i < 14; i++) {
-    const d = new Date(today.getTime() - i * 86400000);
+    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
     if (!byDate.value.has(ymd(d))) missed++;
   }
   return missed;
