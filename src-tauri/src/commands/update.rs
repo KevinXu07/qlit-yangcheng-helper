@@ -125,14 +125,19 @@ pub async fn update_install(
     let version = update.version.clone();
     let current = update.current_version.clone();
     let notes = update.body.clone();
-    let mut downloaded: u64 = 0;
+    // 下载计数经 Arc 共享给进度/安装/完成事件（闭包 move 后外部变量不再更新）。
+    let downloaded = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let progress_counter = downloaded.clone();
     let progress_app = app.clone();
+    let install_counter = downloaded.clone();
     let install_app = app.clone();
 
     update
         .download_and_install(
             move |chunk_len, total| {
-                downloaded += chunk_len as u64;
+                let downloaded = progress_counter
+                    .fetch_add(chunk_len as u64, std::sync::atomic::Ordering::Relaxed)
+                    + chunk_len as u64;
                 let _ = progress_app.emit(
                     "qlit://update-progress",
                     UpdateProgressEvent {
@@ -146,7 +151,7 @@ pub async fn update_install(
                 let _ = install_app.emit(
                     "qlit://update-progress",
                     UpdateProgressEvent {
-                        downloaded: 0,
+                        downloaded: install_counter.load(std::sync::atomic::Ordering::Relaxed),
                         total: None,
                         phase: "installing".into(),
                     },
@@ -162,7 +167,7 @@ pub async fn update_install(
     let _ = app.emit(
         "qlit://update-progress",
         UpdateProgressEvent {
-            downloaded,
+            downloaded: downloaded.load(std::sync::atomic::Ordering::Relaxed),
             total: None,
             phase: "done".into(),
         },

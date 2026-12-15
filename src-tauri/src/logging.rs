@@ -29,6 +29,8 @@ use crate::error::{AppError, AppResult};
 
 const MAX_MEMORY_ENTRIES: usize = 2000;
 const RETAIN_DAYS: i64 = 7;
+/// 单日单个日志文件大小上限，超限轮转到 -2/-3 后缀。
+const MAX_LOG_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 // ──────────────────────── 脱敏 ────────────────────────
 
@@ -134,7 +136,10 @@ impl LogHub {
 
         self.write_file(&event);
 
-        if let Some(app) = self.app.lock().clone() {
+        // 先克隆句柄再释放锁：2021 edition 下 if-let 条件临时值会活到块尾，
+        // 持锁 emit 时若接收端回头读日志会自死锁。
+        let app = self.app.lock().clone();
+        if let Some(app) = app {
             let _ = app.emit("qlit://log", event);
         }
     }
@@ -145,9 +150,10 @@ impl LogHub {
         };
         let today = Local::now().format("%Y-%m-%d").to_string();
         let mut guard = self.file.lock();
-        let needs_rotate = guard.as_ref().map(|f| f.date != today).unwrap_or(true);
+        let needs_rotate = guard.as_ref().map(|f| f.date != today).unwrap_or(true)
+            || self.current_file_too_large(&dir, &guard);
         if needs_rotate {
-            let path = dir.join(format!("qlit-{}.log", today));
+            let path = self.rotated_path(&dir, &today);
             match OpenOptions::new().create(true).append(true).open(&path) {
                 Ok(handle) => {
                     *guard = Some(LogFile {
@@ -168,12 +174,52 @@ impl LogHub {
         }
     }
 
+    fn current_file_too_large(&self, dir: &Path, guard: &Option<LogFile>) -> bool {
+        let Some(current) = guard else { return false };
+        let path = dir.join(format!("qlit-{}.log", current.date));
+        fs::metadata(&path)
+            .map(|m| m.len() > MAX_LOG_FILE_BYTES)
+            .unwrap_or(false)
+    }
+
+    /// 当天主日志已超限时返回轮转名（qlit-日期-2.log / -3.log…），否则主名。
+    fn rotated_path(&self, dir: &Path, today: &str) -> PathBuf {
+        let main = dir.join(format!("qlit-{}.log", today));
+        let too_large = |p: &Path| {
+            fs::metadata(p)
+                .map(|m| m.len() > MAX_LOG_FILE_BYTES)
+                .unwrap_or(false)
+        };
+        if !too_large(&main) {
+            return main;
+        }
+        for n in 2..100 {
+            let candidate = dir.join(format!("qlit-{}-{}.log", today, n));
+            if !too_large(&candidate) {
+                return candidate;
+            }
+        }
+        main
+    }
+
     pub fn entries(&self) -> Vec<LogEvent> {
         self.entries.lock().iter().cloned().collect()
     }
 
     pub fn clear(&self) {
         self.entries.lock().clear();
+        // 关闭当前文件句柄并删除磁盘上的日志（含轮转文件），下次写入时重开。
+        *self.file.lock() = None;
+        if let Some(dir) = self.log_dir.lock().clone() {
+            if let Ok(rd) = fs::read_dir(&dir) {
+                for entry in rd.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with("qlit-") && name.ends_with(".log") {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
     }
 
     /// 导出当前内存中的日志到带时间戳的文本文件，返回路径。
@@ -229,7 +275,13 @@ fn cleanup_old_logs(dir: &Path) {
         else {
             continue;
         };
-        if let Ok(date) = chrono::NaiveDate::parse_from_str(stem, "%Y-%m-%d") {
+        // 轮转文件 stem 为 YYYY-MM-DD-N，取日期部分判定过期。
+        let stem = if stem.len() > 10 {
+            stem.split('-').take(3).collect::<Vec<_>>().join("-")
+        } else {
+            stem.to_string()
+        };
+        if let Ok(date) = chrono::NaiveDate::parse_from_str(&stem, "%Y-%m-%d") {
             if date < cutoff {
                 let _ = fs::remove_file(entry.path());
             }

@@ -56,7 +56,7 @@ impl Storage {
         settings
     }
 
-    /// 原子写入：临时文件 + rename，避免崩溃留下半截配置。
+    /// 原子写入：临时文件刷盘 + rename + 目录刷盘，避免断电留下空文件。
     pub fn save_settings(&self, settings: &AppSettings) -> AppResult<()> {
         if let Some(parent) = self.settings_path.parent() {
             fs::create_dir_all(parent)?;
@@ -65,8 +65,14 @@ impl Storage {
         sanitized.prompt_template = sanitize_prompt_template(&sanitized.prompt_template);
         let body = serde_json::to_string_pretty(&sanitized)?;
         let tmp = self.settings_path.with_extension("json.tmp");
-        fs::write(&tmp, body)?;
+        crate::auth::platform_capture::write_synced(&tmp, body.as_bytes())?;
         fs::rename(&tmp, &self.settings_path)?;
+        // 目录项刷盘（Windows 上打开目录同步不可靠，失败忽略；Unix 有效）。
+        if let Some(parent) = self.settings_path.parent() {
+            if let Ok(dir) = fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
         Ok(())
     }
 }

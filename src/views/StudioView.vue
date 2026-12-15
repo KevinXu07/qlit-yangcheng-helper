@@ -542,7 +542,9 @@ async function saveSubmitSettings(): Promise<void> {
 
 /* 确认提交 */
 const submitConfirmOpen = ref(false);
-const nonSkipEntries = computed(() => entries.value.filter((e) => !e.skip));
+const nonSkipEntries = computed(() =>
+  entries.value.filter((e) => !e.skip && e.xwjl && e.zjfs),
+);
 const overwritingCount = computed(() => {
   if (!localInputs.value?.override_existing) return 0;
   return nonSkipEntries.value.filter((e) => filledDateSet.value.has(e.date)).length;
