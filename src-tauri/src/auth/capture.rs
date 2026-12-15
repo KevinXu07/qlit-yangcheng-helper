@@ -34,6 +34,8 @@ pub struct CaptureContext {
     pub auth: AuthService,
     pub tasks: TaskRegistry,
     pub data_dir: PathBuf,
+    pub studio: std::sync::Arc<tokio::sync::Mutex<crate::studio::service::StudioState>>,
+    pub settings: crate::dto::AppSettings,
 }
 
 pub struct CaAuthority {
@@ -325,6 +327,11 @@ async fn execute(
                 ));
             }
             let persisted = ctx.vault.set_campus_session(&candidate);
+            // 新账号凭据生效：工作台快照必须失效，避免串用旧账号数据。
+            {
+                let mut guard = ctx.studio.lock().await;
+                *guard = crate::studio::service::StudioState::new(&ctx.settings);
+            }
             let detail = if persisted {
                 "已获取并保存登录凭据到系统安全存储。".to_string()
             } else {

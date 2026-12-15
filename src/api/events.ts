@@ -4,6 +4,7 @@ import type {
   FillPreviewEvent,
   FillSummary,
   LogEvent,
+  StudioEvent,
   TaskEvent,
   UpdateProgressEvent,
 } from "../types";
@@ -15,6 +16,7 @@ export interface BackendEventHandlers {
   onFillResult: (summary: FillSummary) => void;
   onUpdateProgress: (event: UpdateProgressEvent) => void;
   onCaptureResult: (event: CaptureResult) => void;
+  onStudio: (event: StudioEvent) => void;
 }
 
 /** 订阅后端事件，返回取消订阅函数。 */
@@ -35,6 +37,9 @@ export async function bindBackendEvents(
     ),
     await listen<CaptureResult>("qlit://capture-result", (event) =>
       handlers.onCaptureResult(event.payload),
+    ),
+    await listen<StudioEvent>("qlit://studio", (event) =>
+      handlers.onStudio(event.payload),
     ),
   ];
   return () => {

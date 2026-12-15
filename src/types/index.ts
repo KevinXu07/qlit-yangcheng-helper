@@ -22,6 +22,16 @@ export interface AppSettings {
   category_text: string;
   remember_ai_key: boolean;
   update_endpoint: string;
+  // 济南版工作台设置
+  persona: string;
+  extra_rules: string;
+  creativity: number;
+  batch_size: number;
+  workers: number;
+  sim_threshold: number;
+  auto_goto_studio: boolean;
+  reduce_motion: boolean;
+  ai_preset: string;
 }
 
 export interface SessionStatus {
@@ -52,11 +62,19 @@ export interface CampusRecord {
   zjfs: string;
 }
 
+export interface TermStat {
+  category: string;
+  count: number;
+  dates: string[];
+}
+
 export interface CampusSnapshot {
   student: string;
   term: string;
+  term_name: string;
   categories: string[];
   records: CampusRecord[];
+  stats: TermStat[];
 }
 
 export interface MigrationReport {
@@ -95,6 +113,76 @@ export interface BootstrapInfo {
   ai_key: AiKeyStatus;
   migration: MigrationReport;
   auth_capture: BlockedFeatureStatus;
+  demo: boolean;
+}
+
+// ── 工作台（济南版状态机）──
+
+export type StudioStage = "config" | "generating" | "review" | "submitting" | "done";
+
+export interface StudioInputs {
+  start: string;
+  end: string;
+  skip_weekend: boolean;
+  override_existing: boolean;
+  strategy: string;
+  chosen: string[];
+  manual_overrides: Record<string, string>;
+  excluded: string[];
+  reseed: number;
+}
+
+export interface StudioPlanItem {
+  date: string;
+  category: string;
+  weekday: string;
+  manual_category: boolean;
+  overwrite: boolean;
+}
+
+export interface StudioEntry {
+  index: number;
+  date: string;
+  category: string;
+  xwjl: string;
+  zjfs: string;
+  source: string;
+  similarity: number;
+  notes: string[];
+  skip: boolean;
+  edited: boolean;
+  status: string;
+  error: string;
+}
+
+export interface StudioSummary {
+  ok: number;
+  fail: number;
+  skip: number;
+}
+
+export interface StudioView {
+  stage: StudioStage;
+  demo: boolean;
+  inputs: StudioInputs;
+  validation_error: string | null;
+  plan: StudioPlanItem[];
+  entries: StudioEntry[];
+  summary: StudioSummary | null;
+  attention: number[];
+  has_api_key: boolean;
+  rewriting: number[];
+}
+
+export interface StudioEvent {
+  type: string;
+  stage: string | null;
+  index: number | null;
+  done: number | null;
+  total: number | null;
+  text: string | null;
+  error: string | null;
+  summary: StudioSummary | null;
 }
 
 export type TaskKind =
@@ -246,20 +334,29 @@ export function defaultSettings(): AppSettings {
     ai_base: "",
     ai_model: "",
     ai_style: "正式",
-    xwjl_min: 150,
-    xwjl_max: 250,
-    zjfs_min: 120,
-    zjfs_max: 200,
+    xwjl_min: 120,
+    xwjl_max: 220,
+    zjfs_min: 80,
+    zjfs_max: 160,
     prompt_template: "",
-    skip_weekend: false,
+    skip_weekend: true,
     force_override: false,
     confirm_each: true,
     exclude_dates: "",
-    interval: 1,
-    retry: 1,
+    interval: 2,
+    retry: 2,
     category_mode: "rotate-all",
     category_text: "",
     remember_ai_key: true,
     update_endpoint: "",
+    persona: "",
+    extra_rules: "",
+    creativity: 0.5,
+    batch_size: 4,
+    workers: 2,
+    sim_threshold: 0.34,
+    auto_goto_studio: true,
+    reduce_motion: false,
+    ai_preset: "智谱 GLM",
   };
 }

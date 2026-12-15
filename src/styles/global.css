@@ -17,6 +17,7 @@
   --text-soft: #595653;
   --muted: #736f69;
   --accent: #242220;
+  --on-accent: #ffffff;
   --accent-soft: #f0eeea;
   --ok: #248a3c;
   --warn: #8f602d;
@@ -53,6 +54,7 @@
   --text-soft: #c8c4bd;
   --muted: #aaa59f;
   --accent: #f2efe9;
+  --on-accent: #1d1b19;
   --accent-soft: #302e2d;
   --ok: #35c759;
   --warn: #e1b87c;
@@ -151,9 +153,19 @@ select {
 
 .page {
   width: 100%;
-  max-width: 1080px;
+  max-width: 1280px;
   margin: 0 auto;
-  padding: 22px 36px 64px;
+  padding: 18px 36px 48px;
+}
+
+/* 减少动态效果：关停页面级过渡（对齐原版 reduce_motion）。 */
+html[data-reduce-motion="1"] *,
+html[data-reduce-motion="1"] *::before,
+html[data-reduce-motion="1"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
 }
 
 .page-head {

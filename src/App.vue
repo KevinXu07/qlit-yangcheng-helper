@@ -15,17 +15,20 @@ import {
 
 import AppShell from "./layouts/AppShell.vue";
 import { bindBackendEvents } from "./api/events";
+import { toApiError } from "./api/ipc";
 import { useAiStore } from "./stores/ai";
 import { useAppStore } from "./stores/app";
 import { useAuthStore } from "./stores/auth";
 import { useLogsStore } from "./stores/logs";
 import { useRecordsStore } from "./stores/records";
+import { useStudioStore } from "./stores/studio";
 
 const app = useAppStore();
 const auth = useAuthStore();
 const ai = useAiStore();
 const logs = useLogsStore();
 const records = useRecordsStore();
+const studio = useStudioStore();
 
 const theme = computed(() => (app.resolvedTheme === "dark" ? darkTheme : null));
 
@@ -56,7 +59,7 @@ const themeOverrides = computed<GlobalThemeOverrides>(() => {
       placeholderColor: dark ? "#8a857e" : "#9a958c",
     },
     Dialog: {
-      borderRadius: "16px",
+      borderRadius: "17px",
     },
     Card: {
       borderRadius: "17px",
@@ -74,6 +77,18 @@ watch(
 
 let dispose: (() => void) | null = null;
 let started = false;
+let monitorTimer: ReturnType<typeof setInterval> | null = null;
+
+/** 每 300 秒静默探活；由「有效」变「明确过期」时提醒（对齐原版 _session_monitor）。 */
+async function sessionMonitorTick(): Promise<void> {
+  if (auth.demo || !auth.session.stored) return;
+  const wasValid = auth.sessionValid;
+  const result = await auth.checkSilent();
+  if (!result) return; // 网络等未知结果不改状态
+  if (!result.valid && result.detail.startsWith("已过期") && wasValid !== false) {
+    studio.showToast("error", "登录凭据已过期，请重新连接");
+  }
+}
 
 async function start(): Promise<void> {
   if (started) return;
@@ -85,11 +100,11 @@ async function start(): Promise<void> {
       dispose = await bindBackendEvents({
         onLog: (event) => logs.add(event),
         onTask: (event) => {
-      if (event.kind === "capture") {
-        auth.applyCaptureTask(event);
-      }
-      records.applyTask(event);
-    },
+          if (event.kind === "capture") {
+            auth.applyCaptureTask(event);
+          }
+          records.applyTask(event);
+        },
         onFillPreview: (event) => records.enqueuePreview(event),
         onFillResult: (summary) => {
           records.setSummary(summary);
@@ -97,6 +112,7 @@ async function start(): Promise<void> {
         },
         onUpdateProgress: (event) => app.setUpdateProgress(event),
         onCaptureResult: (result) => auth.applyCaptureResult(result),
+        onStudio: (event) => studio.handleEvent(event),
       });
     } catch {
       // 事件绑定失败只影响实时推送，历史数据仍可拉取；下次重试再尝试绑定。
@@ -114,9 +130,31 @@ async function start(): Promise<void> {
   ai.hydrate();
   await logs.load();
   await records.hydrate().catch(() => undefined);
-  if (app.boot.session.stored) {
+
+  // 启动探活：不阻塞界面；网络类错误给一次轻提示，随后进入 300s 监控。
+  if (auth.session.stored && !auth.demo) {
+    void (async () => {
+      try {
+        await auth.check();
+      } catch (error) {
+        const api = toApiError(error);
+        if (api.code === "NETWORK" || api.code === "TIMEOUT") {
+          studio.showToast("info", "校园网暂时连不上，稍后再试");
+        }
+      }
+    })();
+  } else if (auth.demo) {
+    auth.sessionValid = true;
+  }
+  if (auth.session.stored) {
     // 已有凭据时后台加载学期信息；失败只记录日志，不阻塞界面。
     void auth.loadSnapshot().catch(() => undefined);
+  }
+
+  if (!monitorTimer) {
+    monitorTimer = setInterval(() => {
+      void sessionMonitorTick();
+    }, 300_000);
   }
 }
 
@@ -126,6 +164,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   dispose?.();
+  if (monitorTimer) clearInterval(monitorTimer);
 });
 
 async function retry(): Promise<void> {

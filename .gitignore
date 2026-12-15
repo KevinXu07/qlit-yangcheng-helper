@@ -24,6 +24,7 @@ Thumbs.db
 !.vscode/extensions.json
 .idea/
 
-# 本地参考的济南校区试用版成品（非源码）
+# 本地参考的济南校区试用版成品与源码（仅作复刻参照，不入库）
 养成教育助手-济南校区/
 养成教育助手-济南校区-*.zip
+qlit-jinan-trial-2.0.0/

@@ -532,6 +532,7 @@ pub struct BootstrapInfo {
     pub ai_key: AiKeyStatus,
     pub migration: MigrationReport,
     pub auth_capture: BlockedFeatureStatus,
+    pub demo: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

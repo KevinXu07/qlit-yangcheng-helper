@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { defineStore } from "pinia";
 
 import { ipc, toApiError } from "../api/ipc";
@@ -25,6 +25,15 @@ export const useAppStore = defineStore("app", () => {
   media.addEventListener("change", (event) => {
     systemDark.value = event.matches;
   });
+
+  const reduceMotion = computed(() => settings.value.reduce_motion);
+  watch(
+    reduceMotion,
+    (value) => {
+      document.documentElement.dataset.reduceMotion = value ? "1" : "";
+    },
+    { immediate: true },
+  );
 
   const themeMode = computed<ThemeMode>(() => settings.value.theme_mode);
   const resolvedTheme = computed<"light" | "dark">(() =>
@@ -90,6 +99,7 @@ export const useAppStore = defineStore("app", () => {
     loadError,
     themeMode,
     resolvedTheme,
+    reduceMotion,
     systemDark,
     version,
     platformLabel,

@@ -16,6 +16,8 @@ import type {
   SessionCheckResult,
   SessionStatus,
   StartFillResult,
+  StudioInputs,
+  StudioView,
   TaskEvent,
   UpdateCheckResult,
 } from "../types";
@@ -94,4 +96,29 @@ export const ipc = {
   updateCheck: () => invoke<UpdateCheckResult>("update_check"),
   updateInstall: () => invoke<UpdateCheckResult>("update_install"),
   updaterReady: () => invoke<boolean>("updater_ready"),
+
+  // 工作台状态机（济南版）
+  studioGet: () => invoke<StudioView>("studio_get"),
+  studioSetInputs: (inputs: StudioInputs) =>
+    invoke<StudioView>("studio_set_inputs", { inputs }),
+  studioReseed: () => invoke<StudioView>("studio_reseed"),
+  studioGenerate: () => invoke<void>("studio_generate"),
+  studioCancelGenerate: () => invoke<boolean>("studio_cancel_generate"),
+  studioRegenerate: (index: number, hint: string) =>
+    invoke<void>("studio_regenerate", { index, hint }),
+  studioRegenerateAttention: () =>
+    invoke<void>("studio_regenerate_attention"),
+  studioEdit: (index: number, xwjl: string, zjfs: string) =>
+    invoke<StudioView>("studio_edit", { index, xwjl, zjfs }),
+  studioToggleSkip: (index: number, skip: boolean) =>
+    invoke<StudioView>("studio_toggle_skip", { index, skip }),
+  studioSubmit: (interval?: number, retry?: number, indices?: number[]) =>
+    invoke<void>("studio_submit_cmd", { interval, retry, indices }),
+  studioCancelSubmit: () => invoke<boolean>("studio_cancel_submit"),
+  studioRetryFailed: (interval?: number, retry?: number) =>
+    invoke<void>("studio_retry_failed", { interval, retry }),
+  studioNewRound: () => invoke<StudioView>("studio_new_round"),
+  studioBackToConfig: () => invoke<StudioView>("studio_back_to_config"),
+  setDemo: (enabled: boolean) => invoke<boolean>("set_demo", { enabled }),
+  demoMode: () => invoke<boolean>("demo_mode"),
 };

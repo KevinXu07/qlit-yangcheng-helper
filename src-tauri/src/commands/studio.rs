@@ -16,6 +16,12 @@ use crate::studio::service::{
     SvcCtx,
 };
 
+/// 凭据变更（导入/清除/抓取成功）后使工作台快照失效，避免串用上一账号数据。
+pub async fn invalidate_studio(state: &AppState) {
+    let mut guard = state.studio.lock().await;
+    *guard = StudioState::new(&state.settings_snapshot());
+}
+
 fn build_ctx(state: &AppState) -> SvcCtx {
     SvcCtx {
         auth: state.auth.clone(),

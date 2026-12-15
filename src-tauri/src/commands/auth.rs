@@ -20,6 +20,7 @@ pub async fn import_session(
 ) -> AppResult<SessionCheckResult> {
     let result = state.auth.import_session(&raw).await?;
     if result.valid {
+        super::studio::invalidate_studio(&state).await;
         tracing::info!(target: "auth", "session 导入成功（已持久化：{}）", result.persisted);
     } else {
         tracing::warn!(target: "auth", "session 校验未通过：{}", result.detail);
@@ -33,8 +34,9 @@ pub fn session_status(state: State<'_, AppState>) -> SessionStatus {
 }
 
 #[tauri::command]
-pub fn clear_session(state: State<'_, AppState>) -> AppResult<()> {
+pub async fn clear_session(state: State<'_, AppState>) -> AppResult<()> {
     state.auth.clear()?;
+    super::studio::invalidate_studio(&state).await;
     tracing::info!(target: "auth", "session 已清除");
     Ok(())
 }
@@ -51,8 +53,30 @@ pub async fn check_session(state: State<'_, AppState>) -> AppResult<SessionCheck
 }
 
 /// 鉴权并加载学生/学期/类别/已填记录。
+///
+/// 示例模式下走与真实模式相同的返回结构（本地示例快照），
+/// 总览页无需感知数据来源；真实模式保持原有鉴权链路不变。
 #[tauri::command]
 pub async fn load_campus_snapshot(state: State<'_, AppState>) -> AppResult<CampusSnapshot> {
+    if state.demo.load(std::sync::atomic::Ordering::Relaxed) {
+        let snap = crate::studio::service::demo_snapshot();
+        return Ok(CampusSnapshot {
+            student: snap.student_name,
+            term: snap.term_id,
+            term_name: snap.term_name,
+            categories: snap.categories,
+            records: snap.records,
+            stats: snap
+                .stats
+                .into_iter()
+                .map(|s| crate::dto::TermStatDto {
+                    category: s.category,
+                    count: s.count,
+                    dates: s.dates,
+                })
+                .collect(),
+        });
+    }
     let session = state.auth.session()?;
     let (_client, snapshot) = match campus::load_snapshot(&session).await {
         Ok(pair) => pair,
@@ -83,6 +107,7 @@ pub async fn import_legacy_session(state: State<'_, AppState>) -> AppResult<Sess
     };
     let result = state.auth.import_session(&session).await?;
     if result.valid {
+        super::studio::invalidate_studio(&state).await;
         tracing::info!(target: "auth", "已从旧版 session.txt 导入并校验通过");
     }
     Ok(result)
@@ -130,6 +155,8 @@ pub fn start_capture(
         auth: state.auth.clone(),
         tasks: state.tasks.clone(),
         data_dir: state.data_dir.clone(),
+        studio: state.studio.clone(),
+        settings: state.settings_snapshot(),
     };
     let app_handle = app.clone();
     let spawned_id = task_id.clone();

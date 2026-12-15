@@ -25,6 +25,21 @@ export const useAuthStore = defineStore("auth", () => {
   const importing = ref(false);
   const checking = ref(false);
   const loadingSnapshot = ref(false);
+  /** 示例模式（运行时开关）；true 时胶囊显示「示例模式」。 */
+  const demo = ref(false);
+  /** 最近一次探活结论：true 有效 / false 明确过期 / null 未知（网络等）。 */
+  const sessionValid = ref<boolean | null>(null);
+
+  function applyCheckResult(result: SessionCheckResult): void {
+    lastResult.value = result;
+    if (result.valid) {
+      sessionValid.value = true;
+    } else if (result.detail.startsWith("已过期")) {
+      sessionValid.value = false;
+    } else {
+      sessionValid.value = null;
+    }
+  }
 
   function applyStatus(status: SessionStatus): void {
     session.value = status;
@@ -34,6 +49,7 @@ export const useAuthStore = defineStore("auth", () => {
   function hydrate(): void {
     if (app.boot) {
       session.value = app.boot.session;
+      demo.value = app.boot.demo;
     }
   }
 
@@ -45,7 +61,7 @@ export const useAuthStore = defineStore("auth", () => {
     importing.value = true;
     try {
       const result = await ipc.importSession(raw);
-      lastResult.value = result;
+      applyCheckResult(result);
       if (result.valid) {
         await refreshStatus();
         // 快照加载失败（网络/鉴权链）不应让已成功的导入看起来失败。
@@ -61,7 +77,7 @@ export const useAuthStore = defineStore("auth", () => {
     importing.value = true;
     try {
       const result = await ipc.importLegacySession();
-      lastResult.value = result;
+      applyCheckResult(result);
       if (result.valid) {
         await refreshStatus();
         // 快照加载失败（网络/鉴权链）不应让已成功的导入看起来失败。
@@ -77,13 +93,26 @@ export const useAuthStore = defineStore("auth", () => {
     checking.value = true;
     try {
       const result = await ipc.checkSession();
-      lastResult.value = result;
+      applyCheckResult(result);
       if (!result.valid) {
         await refreshStatus();
       }
       return result;
     } finally {
       checking.value = false;
+    }
+  }
+
+  /**
+   * 会话监控用静默探活：网络错误或未连接时返回 null，不打扰界面。
+   * 明确过期时由后端清凭据，这里同步刷新状态并标记 sessionValid=false。
+   */
+  async function checkSilent(): Promise<SessionCheckResult | null> {
+    if (demo.value || !session.value.stored) return null;
+    try {
+      return await check();
+    } catch {
+      return null;
     }
   }
 
@@ -102,6 +131,7 @@ export const useAuthStore = defineStore("auth", () => {
     await ipc.clearSession();
     snapshot.value = null;
     lastResult.value = null;
+    sessionValid.value = null;
     await refreshStatus();
   }
 
@@ -139,6 +169,7 @@ export const useAuthStore = defineStore("auth", () => {
     captureDetail.value = result.detail;
     capturing.value = false;
     if (result.valid) {
+      sessionValid.value = true;
       void refreshStatus()
         .then(() => loadSnapshot().catch(() => undefined))
         .catch(() => undefined);
@@ -164,12 +195,15 @@ export const useAuthStore = defineStore("auth", () => {
     importing,
     checking,
     loadingSnapshot,
+    demo,
+    sessionValid,
     migration,
     hydrate,
     refreshStatus,
     importSession,
     importLegacy,
     check,
+    checkSilent,
     loadSnapshot,
     clear,
     capturing,
