@@ -53,7 +53,25 @@ const themeOverrides = computed<GlobalThemeOverrides>(() => {
       textColorPrimary: dark ? "#1d1b19" : "#f5f4f1",
     },
     Input: {
-      placeholderColor: dark ? "#8a857e" : "#9a958c",
+      // 输入框统一到暖灰纸面令牌：底色略沉于卡片面，聚焦升到卡片面并描墨边；
+      // 取代 Naive 原版灰底同色边（与卡片融成一片、看不清边界）。
+      color: dark ? "#171716" : "#faf8f5",
+      colorHover: dark ? "#171716" : "#faf8f5",
+      colorFocus: dark ? "#1f1e1d" : "#ffffff",
+      colorDisabled: dark ? "#201f1f" : "#f0eeea",
+      border: dark ? "1px solid #3a3735" : "1px solid #e2ded8",
+      borderHover: dark ? "1px solid #57524e" : "1px solid #c9c2b8",
+      borderFocus: dark ? "1px solid #f2efe9" : "1px solid #242220",
+      borderDisabled: dark ? "1px solid #302e2d" : "1px solid #e6e3de",
+      boxShadowFocus: dark
+        ? "0 0 0 2px rgba(242,239,233,0.16)"
+        : "0 0 0 2px rgba(36,34,32,0.14)",
+      textColor: dark ? "#f4f2ee" : "#211f1d",
+      textColorDisabled: dark ? "#6f6a64" : "#a39d94",
+      caretColor: dark ? "#f2efe9" : "#242220",
+      placeholderColor: dark ? "#8a857e" : "#a39d94",
+      placeholderColorDisabled: dark ? "#6f6a64" : "#b3ada4",
+      borderRadius: "10px",
     },
     InternalSelection: {
       placeholderColor: dark ? "#8a857e" : "#9a958c",

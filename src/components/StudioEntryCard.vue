@@ -527,20 +527,15 @@ async function copyEntry(): Promise<void> {
   font-size: 12px;
 }
 
-.field-editable :deep(.n-input),
-.field-editable :deep(.n-input-wrapper) {
-  background: var(--bg);
-}
-
-.field-editable :deep(.n-input .n-input__border),
-.field-editable :deep(.n-input .n-input__state-border) {
-  border-color: transparent;
-  box-shadow: none;
-}
-
+/* 可编辑字段使用全局 Input 主题（沉底色 + 可见边界，聚焦升白描墨边）。
+   只读字段退到更浅一档并去聚焦环，与卡片面区分。 */
 .field-readonly :deep(.n-input),
 .field-readonly :deep(.n-input-wrapper) {
-  background: var(--surface);
+  background: var(--accent-soft);
+}
+
+.field-readonly :deep(.n-input .n-input__state-border) {
+  box-shadow: none;
 }
 
 .card-footer {

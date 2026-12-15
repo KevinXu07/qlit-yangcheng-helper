@@ -1,0 +1,28 @@
+/* 开屏底色与占位字样：外链而非内联，打包后 Tauri 会给内联样式加 nonce，
+   导致 style-src 的 unsafe-inline 失效、Naive UI 运行时样式全部被 CSP 拦截。 */
+html,
+body {
+  background: #f5f4f1;
+}
+html[data-theme="dark"],
+html[data-theme="dark"] body {
+  background: #131313;
+}
+.boot-splash {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: inherit;
+}
+.boot-splash-text {
+  font-family: "Source Han Serif CN", "Songti SC", "STSong", "SimSun", serif;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #736f69;
+}
+html[data-theme="dark"] .boot-splash-text {
+  color: #aaa59f;
+}
