@@ -15,7 +15,17 @@ import { defaultSettings } from "../types";
 
 export const useAppStore = defineStore("app", () => {
   const boot = ref<BootstrapInfo | null>(null);
-  const settings = ref<AppSettings>(defaultSettings());
+  // 初始主题先取开屏镜像，避免 bootstrap 返回前 resolvedTheme 跳变闪一下。
+  const initialSettings = defaultSettings();
+  try {
+    const mirrored = localStorage.getItem("qlit-theme-mode");
+    if (mirrored === "light" || mirrored === "dark" || mirrored === "system") {
+      initialSettings.theme_mode = mirrored;
+    }
+  } catch {
+    /* 忽略 */
+  }
+  const settings = ref<AppSettings>(initialSettings);
   const loading = ref(true);
   const loadError = ref<ApiError | null>(null);
   const updateProgress = ref<UpdateProgressEvent | null>(null);
@@ -42,6 +52,20 @@ export const useAppStore = defineStore("app", () => {
         ? "dark"
         : "light"
       : themeMode.value,
+  );
+
+  // 主题镜像到 localStorage：开屏第一帧由 theme-boot.js 读取，先铺对底色。
+  watch(
+    [themeMode, resolvedTheme],
+    ([mode, resolved]) => {
+      try {
+        localStorage.setItem("qlit-theme-mode", mode);
+        localStorage.setItem("qlit-theme-resolved", resolved);
+      } catch {
+        /* 忽略存储不可用 */
+      }
+    },
+    { immediate: true },
   );
 
   async function load(): Promise<void> {

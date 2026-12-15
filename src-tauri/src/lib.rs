@@ -61,6 +61,35 @@ pub fn run() {
             let storage = Storage::new(&data_dir);
             let migration = storage::scan_and_merge_legacy(&storage);
             let settings = storage.load_settings();
+
+            // 窗口在配置里设为不可见；尽早（状态装配之前）完成边框样式与背景色
+            // 并显示，避免开屏闪原生标题栏与默认白底，也避免后续初始化失败时静默无窗口。
+            if let Some(window) = app.get_webview_window("main") {
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = window.set_title_bar_style(tauri::TitleBarStyle::Overlay);
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = window.set_decorations(false);
+                }
+                let dark = match settings.theme_mode.as_str() {
+                    "dark" => true,
+                    "light" => false,
+                    _ => window
+                        .theme()
+                        .map(|t| t == tauri::Theme::Dark)
+                        .unwrap_or(false),
+                };
+                let color = if dark {
+                    tauri::window::Color(0x13, 0x13, 0x13, 0xFF)
+                } else {
+                    tauri::window::Color(0xF5, 0xF4, 0xF1, 0xFF)
+                };
+                let _ = window.set_background_color(Some(color));
+                let _ = window.show();
+            }
+
             for note in &migration.notes {
                 tracing::info!(target: "migration", "{}", note);
             }
@@ -76,6 +105,7 @@ pub fn run() {
                 platform::info().os,
                 platform::info().arch
             );
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
