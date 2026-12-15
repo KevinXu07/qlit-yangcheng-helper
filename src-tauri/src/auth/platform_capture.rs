@@ -217,42 +217,68 @@ pub fn windows_snapshot() -> PlatformSnapshot {
 }
 
 #[cfg(target_os = "windows")]
-pub fn windows_apply(snapshot: &PlatformSnapshot, port: u16) -> AppResult<()> {
-    let existing = snapshot
-        .webview2_env
-        .as_ref()
-        .and_then(|v| v.data.clone())
-        .unwrap_or_default();
-    let merged = merge_webview2_proxy_arg(&existing, &format!("http://127.0.0.1:{}", port));
-    let statements = vec![
-        format!(
-            "Set-ItemProperty -Path '{}' -Name 'ProxyEnable' -Value '1' -Type DWord",
-            WIN_INET_KEY
-        ),
-        format!(
-            "Set-ItemProperty -Path '{}' -Name 'ProxyServer' -Value '{}' -Type String",
-            WIN_INET_KEY,
-            format!("127.0.0.1:{}", port)
-        ),
-        format!(
-            "[Environment]::SetEnvironmentVariable('{}', '{}', 'User')",
-            WEBVIEW2_ENV_NAME,
-            ps_single_quote(&merged)
-        ),
-    ];
-    run_powershell_batch(&statements)
-}
-
-#[cfg(target_os = "windows")]
 fn ps_single_quote(value: &str) -> String {
     value.replace('\'', "''")
 }
 
 #[cfg(target_os = "windows")]
-fn run_powershell_batch(statements: &[String]) -> AppResult<()> {
-    // 一次 PowerShell 进程完成多项设置，避免多次启动 powershell/reg 的串行开销。
-    let script = statements.join("; ");
-    let output = command("powershell.exe")
+fn reg_set(key: &str, value: &RegValue) -> AppResult<()> {
+    match &value.data {
+        None => {
+            let _ = command("reg")
+                .args(["delete", key, "/v", &value.name, "/f"])
+                .output();
+            Ok(())
+        }
+        Some(data) => {
+            let output = command("reg")
+                .args([
+                    "add",
+                    key,
+                    "/v",
+                    &value.name,
+                    "/t",
+                    &value.kind,
+                    "/d",
+                    data,
+                    "/f",
+                ])
+                .output()
+                .map_err(AppError::from)?;
+            check_status(&output, &format!("写入注册表 {}", value.name))
+        }
+    }
+}
+
+/// 快速写用户环境变量到注册表，再异步用 PowerShell 广播 WM_SETTINGCHANGE。
+/// PowerShell 冷启动在本机约 7 秒，所以只 spawn 不等待；代理注册表本身已即时生效，
+/// 广播慢一些只影响从 Explorer 启动的新进程是否带上新环境变量。
+#[cfg(target_os = "windows")]
+fn set_user_env_fast(name: &str, value: Option<&str>) {
+    let reg_result = reg_set(
+        WIN_ENV_KEY,
+        &RegValue {
+            name: name.to_string(),
+            kind: "REG_SZ".into(),
+            data: value.map(|v| v.to_string()),
+        },
+    );
+    if let Err(err) = &reg_result {
+        tracing::warn!(target: "capture", "写入用户环境变量失败：{}", err.message);
+        return;
+    }
+    let script = match value {
+        Some(v) => format!(
+            "[Environment]::SetEnvironmentVariable('{}', '{}', 'User')",
+            ps_single_quote(name),
+            ps_single_quote(v)
+        ),
+        None => format!(
+            "[Environment]::SetEnvironmentVariable('{}', $null, 'User')",
+            ps_single_quote(name)
+        ),
+    };
+    let _ = command("powershell.exe")
         .args([
             "-NoLogo",
             "-NoProfile",
@@ -260,56 +286,50 @@ fn run_powershell_batch(statements: &[String]) -> AppResult<()> {
             "-Command",
             &script,
         ])
-        .output()
-        .map_err(AppError::from)?;
-    check_status(&output, "批量应用系统设置")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+#[cfg(target_os = "windows")]
+pub fn windows_apply(snapshot: &PlatformSnapshot, port: u16) -> AppResult<()> {
+    reg_set(
+        WIN_INET_KEY,
+        &RegValue {
+            name: "ProxyEnable".into(),
+            kind: "REG_DWORD".into(),
+            data: Some("0x1".into()),
+        },
+    )?;
+    reg_set(
+        WIN_INET_KEY,
+        &RegValue {
+            name: "ProxyServer".into(),
+            kind: "REG_SZ".into(),
+            data: Some(format!("127.0.0.1:{}", port)),
+        },
+    )?;
+    let existing = snapshot
+        .webview2_env
+        .as_ref()
+        .and_then(|v| v.data.clone())
+        .unwrap_or_default();
+    let merged = merge_webview2_proxy_arg(&existing, &format!("http://127.0.0.1:{}", port));
+    set_user_env_fast(WEBVIEW2_ENV_NAME, Some(&merged));
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
 pub fn windows_restore(snapshot: &PlatformSnapshot) -> AppResult<()> {
-    let mut statements: Vec<String> = Vec::new();
     if let Some(values) = &snapshot.windows_internet {
         for value in values {
-            match &value.data {
-                None => statements.push(format!(
-                    "Remove-ItemProperty -Path '{}' -Name '{}' -ErrorAction SilentlyContinue",
-                    WIN_INET_KEY,
-                    ps_single_quote(&value.name)
-                )),
-                Some(data) => {
-                    let type_name = if value.kind.eq_ignore_ascii_case("REG_DWORD") {
-                        "DWord"
-                    } else {
-                        "String"
-                    };
-                    statements.push(format!(
-                        "Set-ItemProperty -Path '{}' -Name '{}' -Value '{}' -Type {}",
-                        WIN_INET_KEY,
-                        ps_single_quote(&value.name),
-                        ps_single_quote(data),
-                        type_name
-                    ));
-                }
-            }
+            reg_set(WIN_INET_KEY, value)?;
         }
     }
     if let Some(env) = &snapshot.webview2_env {
-        match &env.data {
-            Some(data) => statements.push(format!(
-                "[Environment]::SetEnvironmentVariable('{}', '{}', 'User')",
-                ps_single_quote(&env.name),
-                ps_single_quote(data)
-            )),
-            None => statements.push(format!(
-                "[Environment]::SetEnvironmentVariable('{}', $null, 'User')",
-                ps_single_quote(&env.name)
-            )),
-        }
+        set_user_env_fast(WEBVIEW2_ENV_NAME, env.data.as_deref());
     }
-    if statements.is_empty() {
-        return Ok(());
-    }
-    run_powershell_batch(&statements)
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]

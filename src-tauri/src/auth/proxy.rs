@@ -50,6 +50,8 @@ pub struct MitmProxy {
     chain_proxy: Option<String>,
     upstream: reqwest::Client,
     leaf_cache: Arc<TokioMutex<HashMap<String, LeafPair>>>,
+    seen_hosts: Arc<StdMutex<std::collections::HashSet<String>>>,
+    decrypted_log_count: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl MitmProxy {
@@ -88,6 +90,8 @@ impl MitmProxy {
             chain_proxy,
             upstream,
             leaf_cache: Arc::new(TokioMutex::new(HashMap::new())),
+            seen_hosts: Default::default(),
+            decrypted_log_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         })
     }
 
@@ -169,6 +173,12 @@ impl MitmProxy {
         host: &str,
         port: u16,
     ) -> AppResult<()> {
+        {
+            let mut seen = self.seen_hosts.lock();
+            if seen.insert(host.to_string()) {
+                tracing::info!(target: "capture", "直通连接 {}:{}", host, port);
+            }
+        }
         // 有原代理时先链到原代理再 CONNECT（用户网络可能只能通过它出网），否则直连。
         let chain = self.chain_proxy.as_deref().and_then(parse_proxy_endpoint);
         let mut upstream = match chain {
@@ -360,6 +370,19 @@ impl MitmProxy {
                 k.eq_ignore_ascii_case("connection") && v.to_lowercase().contains("close")
             }) || request.version.eq_ignore_ascii_case("HTTP/1.0");
             let candidate = extract_jsessionid(&request);
+            {
+                use std::sync::atomic::Ordering;
+                if self.decrypted_log_count.fetch_add(1, Ordering::Relaxed) < 25 {
+                    let path_only = request.target.split('?').next().unwrap_or("");
+                    tracing::info!(
+                        target: "capture",
+                        "解密请求 {} {} cookie={}",
+                        request.method,
+                        path_only,
+                        if candidate.is_some() { "有" } else { "无" }
+                    );
+                }
+            }
 
             let forwarded = self.forward_start(&request).await;
             match forwarded {
