@@ -69,6 +69,33 @@ fn validate_settings(settings: &AppSettings) -> AppResult<()> {
     {
         return Err(AppError::validation("xwjl_max", "字数限制最多 5000 字"));
     }
+    if !(0.0..=1.0).contains(&settings.creativity) {
+        return Err(AppError::validation(
+            "creativity",
+            "内容灵活度应在 0 到 1 之间",
+        ));
+    }
+    if !(1..=12).contains(&settings.batch_size) {
+        return Err(AppError::validation(
+            "batch_size",
+            "每批天数应在 1 到 12 之间",
+        ));
+    }
+    if !(1..=4).contains(&settings.workers) {
+        return Err(AppError::validation("workers", "并发数应在 1 到 4 之间"));
+    }
+    if !(0.1..=0.9).contains(&settings.sim_threshold) {
+        return Err(AppError::validation(
+            "sim_threshold",
+            "相似度阈值应在 0.1 到 0.9 之间",
+        ));
+    }
+    if settings.persona.chars().count() > 2000 || settings.extra_rules.chars().count() > 2000 {
+        return Err(AppError::validation(
+            "persona",
+            "写作偏好文本过长（最多 2000 字）",
+        ));
+    }
     if settings.prompt_template.chars().count() > 20_000 {
         return Err(AppError::validation(
             "prompt_template",

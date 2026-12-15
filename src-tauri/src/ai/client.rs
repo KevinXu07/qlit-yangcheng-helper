@@ -154,13 +154,14 @@ fn build_payloads(
     model: &str,
     messages: &[Value],
     max_tokens: Option<u32>,
+    temperature: f64,
 ) -> (Value, Value) {
     match protocol {
         AiProtocol::Chat => {
             let mut payload = json!({
                 "model": model,
                 "messages": messages,
-                "temperature": 0.7,
+                "temperature": temperature,
                 "stream": false,
             });
             if let Some(mt) = max_tokens {
@@ -186,7 +187,7 @@ fn build_payloads(
                 "model": model,
                 "input": input,
                 "instructions": system.join("\n\n"),
-                "temperature": 0.7,
+                "temperature": temperature,
                 "stream": false,
             });
             if let Some(mt) = max_tokens {
@@ -228,12 +229,25 @@ pub async fn post_ai_completion(
     max_tokens: Option<u32>,
     token: &CancellationToken,
 ) -> AppResult<AiResponse> {
+    post_ai_completion_at(ai, messages, timeout_secs, max_tokens, 0.7, token).await
+}
+
+/// 带温度的版本（工作台批次生成按创意度传参）。
+pub async fn post_ai_completion_at(
+    ai: &AiConfig,
+    messages: &[Value],
+    timeout_secs: u64,
+    max_tokens: Option<u32>,
+    temperature: f64,
+    token: &CancellationToken,
+) -> AppResult<AiResponse> {
     ai.validate()?;
     let client = ai_shared_client()?;
     let mut last_error: Option<AppError> = None;
 
     for (protocol, endpoint) in ai_endpoint_candidates(&ai.base)? {
-        let (plain, with_format) = build_payloads(protocol, &ai.model, messages, max_tokens);
+        let (plain, with_format) =
+            build_payloads(protocol, &ai.model, messages, max_tokens, temperature);
 
         let response = send_with_cancel(
             &client,
@@ -535,7 +549,7 @@ mod tests {
     #[test]
     fn chat_payload_carries_json_mode_first() {
         let messages = vec![json!({"role": "user", "content": "ping"})];
-        let (plain, with_format) = build_payloads(AiProtocol::Chat, "m", &messages, Some(8));
+        let (plain, with_format) = build_payloads(AiProtocol::Chat, "m", &messages, Some(8), 0.7);
         assert!(with_format.get("response_format").is_some());
         assert!(plain.get("response_format").is_none());
         assert_eq!(plain["max_tokens"], json!(8));
@@ -547,7 +561,8 @@ mod tests {
             json!({"role": "system", "content": "sys prompt"}),
             json!({"role": "user", "content": "user prompt"}),
         ];
-        let (plain, with_format) = build_payloads(AiProtocol::Responses, "m", &messages, Some(8));
+        let (plain, with_format) =
+            build_payloads(AiProtocol::Responses, "m", &messages, Some(8), 0.7);
         assert!(plain.get("messages").is_none());
         assert_eq!(plain["instructions"], json!("sys prompt"));
         assert_eq!(plain["max_output_tokens"], json!(8));

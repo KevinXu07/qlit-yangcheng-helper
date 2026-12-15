@@ -27,6 +27,16 @@ pub struct AppSettings {
     pub remember_ai_key: bool,
     /// 自定义更新清单地址；空表示使用编译期配置。
     pub update_endpoint: String,
+    // 济南版新增设置（工作台内容引擎用）
+    pub persona: String,
+    pub extra_rules: String,
+    pub creativity: f64,
+    pub batch_size: u32,
+    pub workers: u32,
+    pub sim_threshold: f64,
+    pub auto_goto_studio: bool,
+    pub reduce_motion: bool,
+    pub ai_preset: String,
 }
 
 impl Default for AppSettings {
@@ -36,21 +46,30 @@ impl Default for AppSettings {
             ai_base: String::new(),
             ai_model: String::new(),
             ai_style: "正式".into(),
-            xwjl_min: 150,
-            xwjl_max: 250,
-            zjfs_min: 120,
-            zjfs_max: 200,
+            xwjl_min: 120,
+            xwjl_max: 220,
+            zjfs_min: 80,
+            zjfs_max: 160,
             prompt_template: String::new(),
-            skip_weekend: false,
+            skip_weekend: true,
             force_override: false,
             confirm_each: true,
             exclude_dates: String::new(),
-            interval: 1.0,
-            retry: 1,
+            interval: 2.0,
+            retry: 2,
             category_mode: "rotate-all".into(),
             category_text: String::new(),
             remember_ai_key: true,
             update_endpoint: String::new(),
+            persona: String::new(),
+            extra_rules: String::new(),
+            creativity: 0.5,
+            batch_size: 4,
+            workers: 2,
+            sim_threshold: 0.34,
+            auto_goto_studio: true,
+            reduce_motion: false,
+            ai_preset: "智谱 GLM".into(),
         }
     }
 }
@@ -308,8 +327,24 @@ pub struct CampusRecord {
 pub struct CampusSnapshot {
     pub student: String,
     pub term: String,
+    #[serde(default = "default_term_name")]
+    pub term_name: String,
     pub categories: Vec<String>,
     pub records: Vec<CampusRecord>,
+    #[serde(default)]
+    pub stats: Vec<TermStatDto>,
+}
+
+#[allow(dead_code)]
+fn default_term_name() -> String {
+    String::new()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TermStatDto {
+    pub category: String,
+    pub count: u32,
+    pub dates: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -322,6 +357,95 @@ pub struct AiTestResult {
 pub struct AiModelsResult {
     pub models: Vec<String>,
     pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StudioSummaryDto {
+    pub ok: usize,
+    pub fail: usize,
+    pub skip: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StudioInputsDto {
+    pub start: String,
+    pub end: String,
+    pub skip_weekend: bool,
+    pub override_existing: bool,
+    pub strategy: String,
+    pub chosen: Vec<String>,
+    pub manual_overrides: std::collections::HashMap<String, String>,
+    pub excluded: Vec<String>,
+    pub reseed: u32,
+}
+
+impl Default for StudioInputsDto {
+    fn default() -> Self {
+        Self {
+            start: String::new(),
+            end: String::new(),
+            skip_weekend: true,
+            override_existing: false,
+            strategy: "balance".into(),
+            chosen: Vec::new(),
+            manual_overrides: std::collections::HashMap::new(),
+            excluded: Vec::new(),
+            reseed: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StudioPlanDto {
+    pub date: String,
+    pub category: String,
+    pub weekday: String,
+    pub manual_category: bool,
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StudioEntryDto {
+    pub index: usize,
+    pub date: String,
+    pub category: String,
+    pub xwjl: String,
+    pub zjfs: String,
+    pub source: String,
+    pub similarity: f64,
+    pub notes: Vec<String>,
+    pub skip: bool,
+    pub edited: bool,
+    pub status: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StudioView {
+    pub stage: String,
+    pub demo: bool,
+    pub inputs: StudioInputsDto,
+    pub validation_error: Option<String>,
+    pub plan: Vec<StudioPlanDto>,
+    pub entries: Vec<StudioEntryDto>,
+    pub summary: Option<StudioSummaryDto>,
+    pub attention: Vec<usize>,
+    pub has_api_key: bool,
+    pub rewriting: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StudioEvent {
+    #[serde(rename = "type")]
+    pub event_type: String,
+    pub stage: Option<String>,
+    pub index: Option<usize>,
+    pub done: Option<usize>,
+    pub total: Option<usize>,
+    pub text: Option<String>,
+    pub error: Option<String>,
+    pub summary: Option<StudioSummaryDto>,
 }
 
 #[derive(Debug, Clone, Serialize)]

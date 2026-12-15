@@ -381,6 +381,23 @@ impl YangchengClient {
         Ok(values.iter().filter_map(parse_record).collect())
     }
 
+    /// 记录详情（列表不带正文时补语感参考用）。签名 sign(record_id, now)。
+    pub async fn get_record_detail(&self, record_id: &str) -> AppResult<Value> {
+        let now = now_str();
+        let a = sign(&[record_id, &now]);
+        let resp = self
+            .post_lk(lk::RECORD_DETAIL, &json!({"ID": record_id, "A": a}))
+            .await?;
+        let detail = resolve_message(&resp, "记录详情")?;
+        if !detail.is_object() {
+            return Err(AppError::campus_protocol(format!(
+                "记录详情格式异常：{}",
+                preview(&detail.to_string(), 180)
+            )));
+        }
+        Ok(detail)
+    }
+
     /// 提交成功返回 (true, "")；服务端拒绝返回 (false, 原因)。
     pub async fn submit(
         &self,

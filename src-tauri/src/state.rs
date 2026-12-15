@@ -11,6 +11,7 @@ use crate::auth::service::AuthService;
 use crate::dto::{AppSettings, MigrationReport};
 use crate::secrets::SecretVault;
 use crate::storage::Storage;
+use crate::studio::service::StudioState;
 use crate::tasks::{PreviewGate, TaskRegistry};
 
 pub struct AppState {
@@ -25,6 +26,10 @@ pub struct AppState {
     pub log_dir: PathBuf,
     /// 防止并发执行更新下载。
     pub update_lock: tokio::sync::Mutex<()>,
+    /// 示例模式（运行时开关，不持久化）。
+    pub demo: std::sync::atomic::AtomicBool,
+    /// 工作台状态机。
+    pub studio: std::sync::Arc<tokio::sync::Mutex<StudioState>>,
 }
 
 impl AppState {
@@ -36,10 +41,17 @@ impl AppState {
         settings: AppSettings,
         migration: MigrationReport,
     ) -> Self {
+        let studio = std::sync::Arc::new(tokio::sync::Mutex::new(StudioState::new(&settings)));
         Self {
             auth: AuthService::new(vault.clone()),
             vault,
             storage,
+            demo: std::sync::atomic::AtomicBool::new(
+                std::env::var("QLIT_DEMO")
+                    .map(|v| v == "1")
+                    .unwrap_or(false),
+            ),
+            studio,
             settings: RwLock::new(settings),
             migration: RwLock::new(migration),
             tasks: TaskRegistry::new(),

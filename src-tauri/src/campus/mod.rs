@@ -19,11 +19,25 @@ pub async fn authenticate(student_session: &str) -> AppResult<YangchengClient> {
 pub async fn load_snapshot(student_session: &str) -> AppResult<(YangchengClient, CampusSnapshot)> {
     let client = authenticate(student_session).await?;
     let records: Vec<CampusRecord> = client.get_records().await?;
+    let pairs: Vec<(String, String)> = records
+        .iter()
+        .map(|r| (r.category.clone(), r.rq.clone()))
+        .collect();
+    let stats = crate::studio::engine::summarize_term(&client.categories, &pairs)
+        .into_iter()
+        .map(|s| crate::dto::TermStatDto {
+            category: s.category,
+            count: s.count,
+            dates: s.dates,
+        })
+        .collect();
     let snapshot = CampusSnapshot {
         student: client.student_name(),
         term: client.xn_name.clone(),
+        term_name: client.xn_name.clone(),
         categories: client.categories.clone(),
         records,
+        stats,
     };
     Ok((client, snapshot))
 }

@@ -15,6 +15,7 @@ pub mod records;
 pub mod secrets;
 pub mod state;
 pub mod storage;
+pub mod studio;
 pub mod tasks;
 
 use std::sync::Arc;
@@ -109,6 +110,22 @@ pub fn run() {
             commands::update::update_check,
             commands::update::update_install,
             commands::update::updater_ready,
+            commands::studio::studio_get,
+            commands::studio::studio_set_inputs,
+            commands::studio::studio_reseed,
+            commands::studio::studio_generate,
+            commands::studio::studio_cancel_generate,
+            commands::studio::studio_regenerate,
+            commands::studio::studio_regenerate_attention,
+            commands::studio::studio_edit,
+            commands::studio::studio_toggle_skip,
+            commands::studio::studio_submit_cmd,
+            commands::studio::studio_cancel_submit,
+            commands::studio::studio_retry_failed,
+            commands::studio::studio_new_round,
+            commands::studio::studio_back_to_config,
+            commands::studio::set_demo,
+            commands::studio::demo_mode,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
