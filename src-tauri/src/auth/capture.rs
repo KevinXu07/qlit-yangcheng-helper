@@ -229,6 +229,11 @@ async fn execute(
         cleanup(&ctx.data_dir, &snapshot).await;
         return Err(err);
     }
+    tracing::info!(
+        target: "capture",
+        "代理设置已生效：{}",
+        platform_capture::readback_summary()
+    );
 
     let detail = format!(
         "代理已启动（127.0.0.1:{}）。请完全退出微信（含托盘）后重新打开，在微服务中完成登录。",

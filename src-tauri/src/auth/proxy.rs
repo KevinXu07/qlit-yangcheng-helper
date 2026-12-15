@@ -142,6 +142,13 @@ impl MitmProxy {
             return Ok(());
         };
 
+        {
+            let mut seen = self.seen_hosts.lock();
+            if seen.insert(host.clone()) {
+                tracing::info!(target: "capture", "收到 CONNECT {}:{}", host, port);
+            }
+        }
+
         if host != TARGET_HOST {
             return self.passthrough(stream, leftover, &host, port).await;
         }
@@ -158,7 +165,14 @@ impl MitmProxy {
         let mut tls = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(prefixed)).await
         {
             Ok(Ok(stream)) => stream,
-            _ => return Ok(()),
+            Ok(Err(err)) => {
+                tracing::warn!(target: "capture", "qlit TLS 握手失败：{}", err);
+                return Ok(());
+            }
+            Err(_) => {
+                tracing::warn!(target: "capture", "qlit TLS 握手超时");
+                return Ok(());
+            }
         };
         let result = self.handle_tls_requests(&mut tls).await;
         // 优雅关闭：发出 close_notify，避免客户端把正常结束当成截断错误。

@@ -217,11 +217,6 @@ pub fn windows_snapshot() -> PlatformSnapshot {
 }
 
 #[cfg(target_os = "windows")]
-fn ps_single_quote(value: &str) -> String {
-    value.replace('\'', "''")
-}
-
-#[cfg(target_os = "windows")]
 fn reg_set(key: &str, value: &RegValue) -> AppResult<()> {
     match &value.data {
         None => {
@@ -250,9 +245,9 @@ fn reg_set(key: &str, value: &RegValue) -> AppResult<()> {
     }
 }
 
-/// 快速写用户环境变量到注册表，再异步用 PowerShell 广播 WM_SETTINGCHANGE。
-/// PowerShell 冷启动在本机约 7 秒，所以只 spawn 不等待；代理注册表本身已即时生效，
-/// 广播慢一些只影响从 Explorer 启动的新进程是否带上新环境变量。
+/// 写用户环境变量到注册表，并立即广播 WM_SETTINGCHANGE。
+/// PowerShell 冷启动在本机约 7 秒，会导致新启动的微信读不到新环境变量；
+/// 改用 user32 直接广播（毫秒级），注册表写入本身即时生效。
 #[cfg(target_os = "windows")]
 fn set_user_env_fast(name: &str, value: Option<&str>) {
     let reg_result = reg_set(
@@ -267,28 +262,42 @@ fn set_user_env_fast(name: &str, value: Option<&str>) {
         tracing::warn!(target: "capture", "写入用户环境变量失败：{}", err.message);
         return;
     }
-    let script = match value {
-        Some(v) => format!(
-            "[Environment]::SetEnvironmentVariable('{}', '{}', 'User')",
-            ps_single_quote(name),
-            ps_single_quote(v)
-        ),
-        None => format!(
-            "[Environment]::SetEnvironmentVariable('{}', $null, 'User')",
-            ps_single_quote(name)
-        ),
-    };
-    let _ = command("powershell.exe")
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &script,
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    broadcast_environment_change();
+}
+
+#[cfg(target_os = "windows")]
+fn broadcast_environment_change() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendMessageTimeoutW(
+            hwnd: isize,
+            msg: u32,
+            wparam: usize,
+            lparam: *const u16,
+            flags: u32,
+            timeout: u32,
+            result: *mut usize,
+        ) -> isize;
+    }
+    const HWND_BROADCAST: isize = -1;
+    const WM_SETTINGCHANGE: u32 = 0x001A;
+    const SMTO_ABORTIFHUNG: u32 = 0x0002;
+    let wide: Vec<u16> = "Environment"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut result: usize = 0;
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            wide.as_ptr(),
+            SMTO_ABORTIFHUNG,
+            3000,
+            &mut result,
+        );
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -330,6 +339,33 @@ pub fn windows_restore(snapshot: &PlatformSnapshot) -> AppResult<()> {
         set_user_env_fast(WEBVIEW2_ENV_NAME, env.data.as_deref());
     }
     Ok(())
+}
+
+/// 回读当前系统代理与 WebView2 环境变量状态（供抓取启动时写日志确认设置已生效）。
+/// 只返回代理地址与是否含 proxy-server 参数，不返回完整环境变量内容。
+#[cfg(target_os = "windows")]
+pub fn readback_summary() -> String {
+    let proxy = reg_query(WIN_INET_KEY, "ProxyServer")
+        .and_then(|v| v.data)
+        .unwrap_or_default();
+    let env_has_proxy = reg_query(WIN_ENV_KEY, WEBVIEW2_ENV_NAME)
+        .and_then(|v| v.data)
+        .map(|data| data.contains("--proxy-server="))
+        .unwrap_or(false);
+    format!(
+        "系统代理={}；WebView2参数含proxy-server={}",
+        if proxy.is_empty() {
+            "（无）"
+        } else {
+            &proxy
+        },
+        env_has_proxy
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn readback_summary() -> String {
+    String::new()
 }
 
 #[cfg(target_os = "windows")]
