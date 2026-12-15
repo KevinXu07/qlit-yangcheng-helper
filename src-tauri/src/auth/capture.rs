@@ -17,9 +17,9 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::platform_capture::{self, CA_CN, CA_SERIAL};
-use crate::auth::proxy::MitmProxy;
+use crate::auth::proxy::{CandidateValidator, MitmProxy};
 use crate::auth::service::AuthService;
-use crate::campus::session::check_session;
+use crate::campus::session::{check_session, classify_session_response, PROBE_UA, PROBE_URL};
 use crate::dto::{CaptureResult, TaskState};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::secrets::SecretVault;
@@ -219,14 +219,14 @@ async fn execute(
     let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
         Ok(listener) => listener,
         Err(err) => {
-            cleanup(&ctx.data_dir, &snapshot);
+            cleanup(&ctx.data_dir, &snapshot).await;
             return Err(AppError::from(err));
         }
     };
     let port = listener.local_addr().map_err(AppError::from)?.port();
 
     if let Err(err) = platform_capture::apply_proxy(&snapshot, port) {
-        cleanup(&ctx.data_dir, &snapshot);
+        cleanup(&ctx.data_dir, &snapshot).await;
         return Err(err);
     }
 
@@ -249,13 +249,15 @@ async fn execute(
     if let Some(proxy_url) = &chain_proxy {
         tracing::info!(target: "capture", "上游链式代理：{}", proxy_url);
     }
+    let validator = make_validator(chain_proxy.clone());
     let proxy = MitmProxy::new(
         ca.issuer.clone(),
         tx,
         proxy_token.clone(),
         None,
         chain_proxy,
-    )?;
+    )?
+    .with_validator(validator);
     let proxy = Arc::new(proxy);
     let server = tokio::spawn(async move { proxy.serve(listener).await });
 
@@ -277,7 +279,7 @@ async fn execute(
 
     proxy_token.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(3), server).await;
-    cleanup(&ctx.data_dir, &snapshot);
+    cleanup(&ctx.data_dir, &snapshot).await;
 
     match wait {
         WaitEnd::Cancelled => Ok((
@@ -348,14 +350,69 @@ fn placeholder_event(task_id: &str) -> crate::dto::TaskEvent {
     }
 }
 
-fn cleanup(data_dir: &Path, snapshot: &platform_capture::PlatformSnapshot) {
-    match platform_capture::restore(snapshot) {
-        Ok(()) => tracing::info!(target: "capture", "系统代理设置已恢复"),
-        Err(err) => tracing::warn!(target: "capture", "恢复系统代理设置失败：{}", err.message),
+/// 校验候选凭据：走原系统代理直连探活，不经过本机 MITM（其证书不受信任）。
+fn make_validator(chain_proxy: Option<String>) -> CandidateValidator {
+    let client = {
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(10));
+        match &chain_proxy {
+            Some(url) => match reqwest::Proxy::all(url.as_str()) {
+                Ok(proxy) => builder = builder.proxy(proxy),
+                Err(_) => builder = builder.no_proxy(),
+            },
+            None => builder = builder.no_proxy(),
+        }
+        builder.build().ok()
+    };
+    Arc::new(move |cookie: String| {
+        let client = client.clone();
+        Box::pin(async move {
+            let Some(client) = client else {
+                return Err(crate::error::AppError::new(
+                    ErrorCode::Internal,
+                    "校验客户端初始化失败",
+                ));
+            };
+            let response = client
+                .get(PROBE_URL)
+                .header("User-Agent", PROBE_UA)
+                .header("Cookie", format!("JSESSIONID={}", cookie))
+                .send()
+                .await?;
+            let status = response.status().as_u16();
+            let location = response
+                .headers()
+                .get("Location")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let final_url = response.url().to_string();
+            let body = response.text().await.unwrap_or_default();
+            Ok(classify_session_response(
+                status, &location, &final_url, &body,
+            ))
+        })
+    })
+}
+
+async fn cleanup(data_dir: &Path, snapshot: &platform_capture::PlatformSnapshot) {
+    let snapshot = snapshot.clone();
+    let data_dir = data_dir.to_path_buf();
+    // 恢复系统设置与删除证书互不依赖，并行执行以缩短停止耗时。
+    let restore_task = tokio::task::spawn_blocking(move || platform_capture::restore(&snapshot));
+    let remove_task = tokio::task::spawn_blocking(platform_capture::remove_capture_ca);
+    match restore_task.await {
+        Ok(Ok(())) => tracing::info!(target: "capture", "系统代理设置已恢复"),
+        Ok(Err(err)) => tracing::warn!(target: "capture", "恢复系统代理设置失败：{}", err.message),
+        Err(err) => tracing::warn!(target: "capture", "恢复任务异常：{}", err),
     }
-    platform_capture::clear_state(data_dir);
-    if let Err(err) = platform_capture::remove_capture_ca() {
-        tracing::warn!(target: "capture", "移除抓取证书失败：{}", err.message);
+    platform_capture::clear_state(&data_dir);
+    match remove_task.await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => tracing::warn!(target: "capture", "移除抓取证书失败：{}", err.message),
+        Err(err) => tracing::warn!(target: "capture", "删除证书任务异常：{}", err),
     }
 }
 

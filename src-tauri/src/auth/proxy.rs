@@ -372,7 +372,15 @@ impl MitmProxy {
                         break;
                     }
                 }
-                Err(_) => {
+                Err(err) => {
+                    let path_only = request.target.split('?').next().unwrap_or("");
+                    tracing::warn!(
+                        target: "capture",
+                        "转发失败 {} {}：{}",
+                        request.method,
+                        path_only,
+                        err.message
+                    );
                     let _ = conn
                         .stream
                         .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")

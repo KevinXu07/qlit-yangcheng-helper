@@ -120,6 +120,7 @@ export const useAuthStore = defineStore("auth", () => {
 
   async function stopCapture(): Promise<void> {
     if (captureTaskId.value) {
+      captureDetail.value = "正在停止，恢复系统设置中…";
       await ipc.cancelTask(captureTaskId.value);
     }
   }

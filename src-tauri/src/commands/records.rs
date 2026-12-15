@@ -72,10 +72,11 @@ pub fn start_fill(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn cancel_task(state: State<'_, AppState>, task_id: String) -> bool {
+pub fn cancel_task(app: tauri::AppHandle, state: State<'_, AppState>, task_id: String) -> bool {
     let cancelled = state.tasks.cancel(&task_id);
     if cancelled {
         tracing::info!(target: "task", "已请求取消任务 {}", task_id);
+        state.tasks.emit(&app, &task_id);
     }
     cancelled
 }

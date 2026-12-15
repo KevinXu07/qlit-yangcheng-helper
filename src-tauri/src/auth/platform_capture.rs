@@ -134,65 +134,6 @@ pub fn parse_reg_query_output(text: &str, wanted: &str) -> Option<RegValue> {
     None
 }
 
-#[cfg(target_os = "windows")]
-fn reg_set(key: &str, value: &RegValue) -> AppResult<()> {
-    match &value.data {
-        None => {
-            let output = command("reg")
-                .args(["delete", key, "/v", &value.name, "/f"])
-                .output()
-                .map_err(AppError::from)?;
-            // 值原本就不存在时删除返回非 0，视为成功。
-            let _ = output;
-            Ok(())
-        }
-        Some(data) => {
-            let output = command("reg")
-                .args([
-                    "add",
-                    key,
-                    "/v",
-                    &value.name,
-                    "/t",
-                    &value.kind,
-                    "/d",
-                    data,
-                    "/f",
-                ])
-                .output()
-                .map_err(AppError::from)?;
-            check_status(&output, &format!("写入注册表 {}", value.name))
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn set_user_env(name: &str, value: Option<&str>) -> AppResult<()> {
-    // 用 .NET API 写入用户环境变量并广播 WM_SETTINGCHANGE，确保新启动的微信能读到。
-    let script = match value {
-        Some(v) => format!(
-            "[Environment]::SetEnvironmentVariable('{}', '{}', 'User')",
-            name.replace('\'', "''"),
-            v.replace('\'', "''")
-        ),
-        None => format!(
-            "[Environment]::SetEnvironmentVariable('{}', $null, 'User')",
-            name.replace('\'', "''")
-        ),
-    };
-    let output = command("powershell.exe")
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &script,
-        ])
-        .output()
-        .map_err(AppError::from)?;
-    check_status(&output, "设置用户环境变量")
-}
-
 /// 把 `--proxy-server=...` 从浏览器参数串中替换为指定代理，其余参数原样保留。
 pub fn merge_webview2_proxy_arg(existing: &str, proxy: &str) -> String {
     let tokens = split_browser_args(existing);
@@ -209,6 +150,14 @@ pub fn merge_webview2_proxy_arg(existing: &str, proxy: &str) -> String {
         kept.push(token);
     }
     kept.push(format!("--proxy-server={}", proxy));
+    // 抓取期间的临时参数：本地 CA 未必被微信内核信任，旧版同样靠它保证页面可达；
+    // 结束恢复时会按快照整段还原环境变量，此参数随之消失。
+    if !kept
+        .iter()
+        .any(|t| t.starts_with("--ignore-certificate-errors"))
+    {
+        kept.push("--ignore-certificate-errors".to_string());
+    }
     kept.join(" ")
 }
 
@@ -269,43 +218,98 @@ pub fn windows_snapshot() -> PlatformSnapshot {
 
 #[cfg(target_os = "windows")]
 pub fn windows_apply(snapshot: &PlatformSnapshot, port: u16) -> AppResult<()> {
-    reg_set(
-        WIN_INET_KEY,
-        &RegValue {
-            name: "ProxyEnable".into(),
-            kind: "REG_DWORD".into(),
-            data: Some("0x1".into()),
-        },
-    )?;
-    reg_set(
-        WIN_INET_KEY,
-        &RegValue {
-            name: "ProxyServer".into(),
-            kind: "REG_SZ".into(),
-            data: Some(format!("127.0.0.1:{}", port)),
-        },
-    )?;
     let existing = snapshot
         .webview2_env
         .as_ref()
         .and_then(|v| v.data.clone())
         .unwrap_or_default();
     let merged = merge_webview2_proxy_arg(&existing, &format!("http://127.0.0.1:{}", port));
-    set_user_env(WEBVIEW2_ENV_NAME, Some(&merged))?;
-    Ok(())
+    let statements = vec![
+        format!(
+            "Set-ItemProperty -Path '{}' -Name 'ProxyEnable' -Value '1' -Type DWord",
+            WIN_INET_KEY
+        ),
+        format!(
+            "Set-ItemProperty -Path '{}' -Name 'ProxyServer' -Value '{}' -Type String",
+            WIN_INET_KEY,
+            format!("127.0.0.1:{}", port)
+        ),
+        format!(
+            "[Environment]::SetEnvironmentVariable('{}', '{}', 'User')",
+            WEBVIEW2_ENV_NAME,
+            ps_single_quote(&merged)
+        ),
+    ];
+    run_powershell_batch(&statements)
+}
+
+#[cfg(target_os = "windows")]
+fn ps_single_quote(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
+#[cfg(target_os = "windows")]
+fn run_powershell_batch(statements: &[String]) -> AppResult<()> {
+    // 一次 PowerShell 进程完成多项设置，避免多次启动 powershell/reg 的串行开销。
+    let script = statements.join("; ");
+    let output = command("powershell.exe")
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &script,
+        ])
+        .output()
+        .map_err(AppError::from)?;
+    check_status(&output, "批量应用系统设置")
 }
 
 #[cfg(target_os = "windows")]
 pub fn windows_restore(snapshot: &PlatformSnapshot) -> AppResult<()> {
+    let mut statements: Vec<String> = Vec::new();
     if let Some(values) = &snapshot.windows_internet {
         for value in values {
-            reg_set(WIN_INET_KEY, value)?;
+            match &value.data {
+                None => statements.push(format!(
+                    "Remove-ItemProperty -Path '{}' -Name '{}' -ErrorAction SilentlyContinue",
+                    WIN_INET_KEY,
+                    ps_single_quote(&value.name)
+                )),
+                Some(data) => {
+                    let type_name = if value.kind.eq_ignore_ascii_case("REG_DWORD") {
+                        "DWord"
+                    } else {
+                        "String"
+                    };
+                    statements.push(format!(
+                        "Set-ItemProperty -Path '{}' -Name '{}' -Value '{}' -Type {}",
+                        WIN_INET_KEY,
+                        ps_single_quote(&value.name),
+                        ps_single_quote(data),
+                        type_name
+                    ));
+                }
+            }
         }
     }
     if let Some(env) = &snapshot.webview2_env {
-        set_user_env(WEBVIEW2_ENV_NAME, env.data.as_deref())?;
+        match &env.data {
+            Some(data) => statements.push(format!(
+                "[Environment]::SetEnvironmentVariable('{}', '{}', 'User')",
+                ps_single_quote(&env.name),
+                ps_single_quote(data)
+            )),
+            None => statements.push(format!(
+                "[Environment]::SetEnvironmentVariable('{}', $null, 'User')",
+                ps_single_quote(&env.name)
+            )),
+        }
     }
-    Ok(())
+    if statements.is_empty() {
+        return Ok(());
+    }
+    run_powershell_batch(&statements)
 }
 
 #[cfg(target_os = "windows")]
@@ -783,11 +787,11 @@ mod tests {
                 "--no-sandbox --proxy-server=http://127.0.0.1:9999",
                 "http://127.0.0.1:18888"
             ),
-            "--no-sandbox --proxy-server=http://127.0.0.1:18888"
+            "--no-sandbox --proxy-server=http://127.0.0.1:18888 --ignore-certificate-errors"
         );
         assert_eq!(
             merge_webview2_proxy_arg("", "http://127.0.0.1:18888"),
-            "--proxy-server=http://127.0.0.1:18888"
+            "--proxy-server=http://127.0.0.1:18888 --ignore-certificate-errors"
         );
     }
 
