@@ -3,7 +3,7 @@
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_updater::UpdaterExt;
 
-use crate::dto::{UpdateCheckResult, UpdateProgressEvent};
+use crate::dto::{TaskKind, UpdateCheckResult, UpdateProgressEvent};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::state::AppState;
 
@@ -105,7 +105,9 @@ pub async fn update_install(
 
     // 更新安装可能直接退出进程（不经过 RunEvent::Exit）：此时若有抓取在跑，
     // 系统代理/CA 来不及清理。安装前拒绝并发抓取与生成/提交。
-    if crate::auth::platform_capture::load_state(&state.data_dir).is_some() {
+    // 用任务注册表判断（快照文件残留只是上次恢复失败，并不代表正在抓取；
+    // 那种情况下更新装完后 recover_leftover 仍会重试恢复，不受安装影响）。
+    if state.tasks.has_running(TaskKind::Capture) {
         return Err(AppError::new(
             ErrorCode::TaskRunning,
             "自动抓取正在进行，请等抓取结束后再安装更新",

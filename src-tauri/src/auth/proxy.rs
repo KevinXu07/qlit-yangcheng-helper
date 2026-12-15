@@ -355,6 +355,28 @@ impl MitmProxy {
         }
         let _ = upstream.flush().await;
 
+        // 响应头改写：把上游回的 Connection（含 keep-alive）统一成 close——
+        // 本连接发完这一个响应就关，头里若仍写 keep-alive，浏览器会误以为可复用。
+        // 只改写头部区，体原样透传；读取上限为 MAX_HEAD_BYTES，超限则原样直通。
+        match tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            read_head_rewrite_connection_close(&mut upstream),
+        )
+        .await
+        {
+            // 返回 (改写后的响应头, 已读入的体首部残余)，按序写给客户端后继续透传剩余体。
+            Ok(Some((head, rest))) => {
+                if prefixed.inner.write_all(&head).await.is_err() {
+                    return Ok(());
+                }
+                if prefixed.inner.write_all(&rest).await.is_err() {
+                    return Ok(());
+                }
+            }
+            Ok(None) => return Ok(()),
+            Err(_) => return Ok(()),
+        }
+
         tokio::select! {
             _ = self.token.cancelled() => {}
             _ = tokio::io::copy(&mut upstream, &mut prefixed.inner) => {}
@@ -909,6 +931,33 @@ where
         }
         buf.extend_from_slice(&chunk[..n]);
     }
+}
+
+/// 读响应头并把 Connection 头改写为 close（去掉原有的 keep-alive 等值），
+/// 返回 (改写后的头, 头后已读入的残余字节)；无响应（EOF/超限）返回 None。
+async fn read_head_rewrite_connection_close<S>(stream: &mut S) -> Option<(Vec<u8>, Vec<u8>)>
+where
+    S: tokio::io::AsyncRead + Unpin,
+{
+    let (head, rest) = read_head(stream, MAX_HEAD_BYTES).await.ok()??;
+    let text = String::from_utf8_lossy(&head);
+    let mut out = String::with_capacity(text.len() + 24);
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        if line
+            .split_once(':')
+            .map(|(name, _)| name.trim().eq_ignore_ascii_case("connection"))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    Some((out.into_bytes(), rest))
 }
 
 fn find_double_crlf(buf: &[u8]) -> Option<usize> {
@@ -1956,5 +2005,40 @@ mod tests {
         token.cancel();
         let _ = server.await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[tokio::test]
+    async fn plain_response_connection_header_rewritten_to_close() {
+        let (mut client_end, mut server_end) = tokio::io::duplex(8192);
+        let writer = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            server_end
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nhello",
+                )
+                .await
+                .unwrap();
+        });
+        let (head, rest) = read_head_rewrite_connection_close(&mut client_end)
+            .await
+            .unwrap();
+        writer.await.unwrap();
+        let head_text = String::from_utf8_lossy(&head).to_string();
+        assert!(
+            head_text.contains("HTTP/1.1 200 OK\r\n"),
+            "状态行保留：{head_text:?}"
+        );
+        assert!(
+            head_text.contains("Content-Length: 5\r\n"),
+            "其他头保留：{head_text:?}"
+        );
+        assert!(
+            head_text.contains("Connection: close\r\n"),
+            "Connection 改写为 close：{head_text:?}"
+        );
+        assert!(
+            !head_text.to_ascii_lowercase().contains("keep-alive"),
+            "不应残留 keep-alive：{head_text:?}"
+        );
+        assert_eq!(rest, b"hello");
     }
 }
