@@ -5,6 +5,7 @@
 //! 所有修改前都会把原值写入快照文件，结束/取消/异常时按快照恢复。
 
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,9 @@ pub const CA_CN: &str = "QLIT Capture CA";
 pub const CA_SERIAL_HEX: &str = "7169746361707463";
 pub const CA_SERIAL: u64 = 0x7169_7463_6170_7463;
 
+#[cfg(target_os = "windows")]
 const WIN_INET_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+#[cfg(target_os = "windows")]
 const WIN_ENV_KEY: &str = r"HKCU\Environment";
 pub const WEBVIEW2_ENV_NAME: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
 
@@ -57,17 +60,24 @@ pub fn supported() -> bool {
 }
 
 /// 系统命令统一走无窗口启动（父进程是 GUI 时，子控制台进程默认会闪烁）。
+/// 仅 Windows/macOS 平台集成使用；Linux 无命令调用点，整函数门控避免死代码警告。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn command(program: &str) -> Command {
-    let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new(program);
         // CREATE_NO_WINDOW
         cmd.creation_flags(0x0800_0000);
+        cmd
     }
-    cmd
+    #[cfg(not(windows))]
+    {
+        Command::new(program)
+    }
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn check_status(output: &std::process::Output, what: &str) -> AppResult<()> {
     if output.status.success() {
         return Ok(());
