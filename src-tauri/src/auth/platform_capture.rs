@@ -540,7 +540,7 @@ fn networksetup(args: &[&str]) -> AppResult<String> {
     // 系统代理修改通常需要管理员权限：回退到带系统授权弹窗的 osascript 执行。
     let shell_cmd = std::iter::once("networksetup")
         .chain(args.iter().copied())
-        .map(|arg| shell_quote(arg))
+        .map(shell_quote)
         .collect::<Vec<_>>()
         .join(" ");
     let osa = format!(
