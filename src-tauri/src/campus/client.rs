@@ -125,6 +125,8 @@ pub struct YangchengClient {
     ycj_jsession: String,
     pub xn: String,
     pub xn_name: String,
+    /// 服务端是否明确标记了当前学期（ISDQ=="T"）；false 表示退回了列表第一项。
+    pub xn_is_current: bool,
     pub student: Value,
     pub categories: Vec<String>,
 }
@@ -148,6 +150,7 @@ impl YangchengClient {
             ycj_jsession: String::new(),
             xn: String::new(),
             xn_name: String::new(),
+            xn_is_current: false,
             student: Value::Null,
             categories: vec![],
         })
@@ -335,13 +338,14 @@ impl YangchengClient {
                 preview(&terms.to_string(), 180)
             ))
         })?;
-        let Some(current) = list
+        let flagged = list
             .iter()
-            .find(|t| t.get("ISDQ").and_then(Value::as_str) == Some("T"))
-            .or_else(|| list.first())
-        else {
+            .find(|t| t.get("ISDQ").and_then(Value::as_str) == Some("T"));
+        // 未标记当前学期时读数据退回第一项；写入由调用方按 xn_is_current 拦截。
+        let Some(current) = flagged.or_else(|| list.first()) else {
             return Err(AppError::campus("没有可用的学期"));
         };
+        self.xn_is_current = flagged.is_some();
         self.xn = value_string(current.get("ID"));
         self.xn_name = value_string(current.get("NAME"));
         if self.xn.is_empty() {
@@ -556,8 +560,11 @@ impl YangchengClient {
         let response = self
             .http
             .post(format!("{}/yangchengjiaoyu/uploadHuoDongImg", self.base))
+            // 图片最大 10 MB，共享客户端的 20 秒总超时在校园上行带宽下不够用。
+            .timeout(std::time::Duration::from_secs(120))
             .header("User-Agent", UA)
             .header("Authorization", &self.jwt_long)
+            .header("Access", &self.access)
             .header(
                 "Cookie",
                 format!("JSESSIONID={}; HHMM=18", self.ycj_jsession),

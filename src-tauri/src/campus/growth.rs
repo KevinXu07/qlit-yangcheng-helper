@@ -293,7 +293,8 @@ fn sanitize_file_name(file_name: &str) -> String {
         .unwrap_or("")
         .trim()
         .chars()
-        .filter(|c| !c.is_control() && *c != '"')
+        // IMGS 以逗号拼接，文件名里的 , ; 会让保存活动时校验失败。
+        .filter(|c| !c.is_control() && !matches!(c, '"' | ',' | ';'))
         .take(100)
         .collect::<String>();
     if base.is_empty() {
@@ -541,5 +542,11 @@ mod tests {
         assert!(text.contains("Content-Type: image/png"));
         assert!(text.contains("PNGDATA"));
         assert!(text.ends_with("--BOUND--\r\n"));
+    }
+
+    #[test]
+    fn file_name_drops_list_separators() {
+        assert_eq!(sanitize_file_name("C:\\pics\\合影,1;a.jpg"), "合影1a.jpg");
+        assert_eq!(sanitize_file_name(",,;"), "image.png");
     }
 }

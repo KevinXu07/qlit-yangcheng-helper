@@ -9,12 +9,11 @@ use tauri::State;
 
 use crate::campus::{self, client::YangchengClient};
 use crate::dto::{
-    GrowthActivity, GrowthActivityInput, GrowthPlan, GrowthScoreDetail, GrowthScoreRecord,
-    GrowthUploadedImage,
+    GrowthActivity, GrowthActivityInput, GrowthContext, GrowthPlan, GrowthScoreDetail,
+    GrowthScoreRecord, GrowthUploadedImage,
 };
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::state::AppState;
-use crate::studio::service::is_auth_error;
 
 const DEMO_BLOCKED_MESSAGE: &str =
     "示例模式不连接校园平台，请先退出示例模式并连接本人校园账号后再使用养成教育功能。";
@@ -28,19 +27,12 @@ fn demo_blocked(state: &AppState) -> Option<AppError> {
     }
 }
 
-/// 服务端以业务失败文案返回“登录/鉴权过期”时归为 AUTH_EXPIRED，便于前端提示重连。
-pub fn classify_growth_error(err: AppError) -> AppError {
-    if err.code == ErrorCode::CampusRejected && is_auth_error(&err.message) {
-        AppError::auth_expired().with_detail(err.message)
-    } else {
-        err
-    }
-}
-
+/// 只有真正的 AUTH_EXPIRED（SSO/JWT 失败、HTTP 401/403）才清会话。
+/// 不按文案关键词改判：业务拒绝如“自评时间已过期”“填报已过期”不是登录失效，
+/// 误判会删掉用户保存的凭据。每个命令都先走 authenticate_basic，会话真失效会在那一步报出。
 fn normalize_error(state: &AppState, err: AppError) -> AppError {
-    let mapped = classify_growth_error(err);
-    state.auth.clear_if_expired(&mapped);
-    mapped
+    state.auth.clear_if_expired(&err);
+    err
 }
 
 async fn growth_client(state: &AppState) -> AppResult<YangchengClient> {
@@ -52,6 +44,31 @@ async fn growth_client(state: &AppState) -> AppResult<YangchengClient> {
         Ok(client) => Ok(client),
         Err(err) => Err(normalize_error(state, err)),
     }
+}
+
+/// 写入（计划/活动/自评）前要求服务端明确标记了当前学期：
+/// 未标记时 load_terms 会退回列表第一项，读数据可以，但写入可能落到错误学期且不可撤销。
+fn ensure_current_term(client: &YangchengClient) -> AppResult<()> {
+    if client.xn_is_current {
+        Ok(())
+    } else {
+        Err(AppError::campus(format!(
+            "校园平台未标记当前学期（最近学期为「{}」），为避免提交到错误学期，暂不允许提交",
+            client.xn_name
+        )))
+    }
+}
+
+/// 养成页显示的“提交目标学期”：与写入时实际使用的学期同源（同一次 load_terms）。
+#[tauri::command]
+pub async fn growth_context(state: State<'_, AppState>) -> AppResult<GrowthContext> {
+    let state = state.inner();
+    let client = growth_client(state).await?;
+    Ok(GrowthContext {
+        term_id: client.xn.clone(),
+        term_name: client.xn_name.clone(),
+        is_current: client.xn_is_current,
+    })
 }
 
 #[tauri::command]
@@ -70,11 +87,12 @@ pub async fn growth_list_plans(state: State<'_, AppState>) -> AppResult<Vec<Grow
 pub async fn growth_create_plan(state: State<'_, AppState>, content: String) -> AppResult<()> {
     let state = state.inner();
     let client = growth_client(state).await?;
+    ensure_current_term(&client)?;
     client
         .growth_create_plan(&content)
         .await
         .map_err(|err| normalize_error(state, err))?;
-    tracing::info!(target: "growth", "制定计划已保存");
+    tracing::info!(target: "growth", "制定计划已提交");
     Ok(())
 }
 
@@ -97,11 +115,12 @@ pub async fn growth_create_activity(
 ) -> AppResult<()> {
     let state = state.inner();
     let client = growth_client(state).await?;
+    ensure_current_term(&client)?;
     client
         .growth_create_activity(&input)
         .await
         .map_err(|err| normalize_error(state, err))?;
-    tracing::info!(target: "growth", "养成活动已保存");
+    tracing::info!(target: "growth", "养成活动已提交");
     Ok(())
 }
 
@@ -114,6 +133,7 @@ pub async fn growth_upload_activity_image(
 ) -> AppResult<GrowthUploadedImage> {
     let state = state.inner();
     let client = growth_client(state).await?;
+    ensure_current_term(&client)?;
     let uploaded = client
         .growth_upload_activity_image(&activity_id, &file_name, &data_base64)
         .await
@@ -126,11 +146,12 @@ pub async fn growth_upload_activity_image(
 pub async fn growth_submit_self_eval(state: State<'_, AppState>, score: String) -> AppResult<()> {
     let state = state.inner();
     let client = growth_client(state).await?;
+    ensure_current_term(&client)?;
     client
         .growth_submit_self_eval(&score)
         .await
         .map_err(|err| normalize_error(state, err))?;
-    tracing::info!(target: "growth", "学生自评成绩已保存");
+    tracing::info!(target: "growth", "学生自评成绩已提交");
     Ok(())
 }
 
@@ -171,17 +192,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn business_auth_failure_maps_to_auth_expired() {
-        let err = AppError::campus("保存计划失败：登录已过期");
-        let mapped = classify_growth_error(err);
-        assert_eq!(mapped.code, ErrorCode::AuthExpired);
-    }
-
-    #[test]
-    fn non_auth_rejections_keep_original_code() {
-        let err = AppError::campus("保存自评成绩失败：该学期已提交");
-        assert_eq!(classify_growth_error(err).code, ErrorCode::CampusRejected);
-        let err = AppError::validation("score", "自评成绩请输入 0–100 之间的数值");
-        assert_eq!(classify_growth_error(err).code, ErrorCode::Validation);
+    fn writes_require_server_flagged_current_term() {
+        let mut client = YangchengClient::new("unit-test-session").unwrap();
+        client.xn = "2026-1".into();
+        client.xn_name = "2025-2026学年第二学期".into();
+        client.xn_is_current = false;
+        let err = ensure_current_term(&client).unwrap_err();
+        assert_eq!(err.code, ErrorCode::CampusRejected);
+        assert!(err.message.contains("2025-2026学年第二学期"));
+        client.xn_is_current = true;
+        assert!(ensure_current_term(&client).is_ok());
     }
 }

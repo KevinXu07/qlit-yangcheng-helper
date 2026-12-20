@@ -634,6 +634,15 @@ pub struct GrowthActivityInput {
     pub images: Vec<String>,
 }
 
+/// 养成页提交目标学期：与写入时使用的学期同源。
+/// is_current=false 表示服务端未标记当前学期，写入会被拒绝。
+#[derive(Debug, Clone, Serialize)]
+pub struct GrowthContext {
+    pub term_id: String,
+    pub term_name: String,
+    pub is_current: bool,
+}
+
 /// 活动图片上传结果（POST /yangchengjiaoyu/uploadHuoDongImg）。
 #[derive(Debug, Clone, Serialize)]
 pub struct GrowthUploadedImage {

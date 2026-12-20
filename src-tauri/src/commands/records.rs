@@ -168,6 +168,13 @@ pub async fn record_detail(
     {
         return Err(AppError::validation("record_id", "记录 ID 格式异常"));
     }
+    // 示例模式不连接校园平台（前端也会拦，这里兜底，避免用真实会话去请求）。
+    if state.demo.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(AppError::new(
+            ErrorCode::Blocked,
+            "示例模式不连接校园平台，无法加载记录详情",
+        ));
+    }
     let session = state.auth.session()?;
     let client = match campus::authenticate_basic(&session).await {
         Ok(client) => client,
@@ -180,14 +187,8 @@ pub async fn record_detail(
     Ok(parse_record_detail(id, &value))
 }
 
+/// 只有真正的 AUTH_EXPIRED 才清会话；不按文案关键词改判（理由同 commands::growth）。
 fn record_auth_error(state: &AppState, err: AppError) -> AppError {
-    let mapped = if err.code == ErrorCode::CampusRejected
-        && crate::studio::service::is_auth_error(&err.message)
-    {
-        AppError::auth_expired().with_detail(err.message)
-    } else {
-        err
-    };
-    state.auth.clear_if_expired(&mapped);
-    mapped
+    state.auth.clear_if_expired(&err);
+    err
 }

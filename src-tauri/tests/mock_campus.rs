@@ -97,12 +97,36 @@ async fn auth_chain_and_catalog_parsing() {
 
     assert_eq!(client.student_name(), "张三");
     assert_eq!(client.xn, "2025-2026-2");
+    assert!(client.xn_is_current);
     assert_eq!(client.categories, vec!["爱党爱国", "勤奋学习"]);
 
     let records = client.get_records().await.unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].rq, "2026-06-01");
     assert_eq!(records[0].id, "r1");
+}
+
+#[tokio::test]
+async fn unflagged_term_falls_back_but_is_not_current() {
+    let server = MockServer::start().await;
+    // 先挂且优先级更高：覆盖 mount_auth 里带 ISDQ=T 的学期列表。
+    Mock::given(method("POST"))
+        .and(path("/yangchengjiaoyu/RemoteAnswer.do"))
+        .and(query_param("lk", "36335074"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"success":true,"message":"[{\"ID\":\"2025-2026-1\",\"NAME\":\"2025-2026 学年第一学期\",\"ISDQ\":\"F\"},{\"ID\":\"2024-2025-2\",\"NAME\":\"2024-2025 学年第二学期\"}]"}"#,
+        ))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    mount_auth(&server).await;
+
+    let mut client = YangchengClient::with_base("student-session", &server.uri()).unwrap();
+    client.auth().await.unwrap();
+    client.load_terms().await.unwrap();
+    // 读数据仍退回第一项，但必须标明不是服务端认定的当前学期（写入据此拦截）。
+    assert_eq!(client.xn, "2025-2026-1");
+    assert!(!client.xn_is_current);
 }
 
 #[tokio::test]

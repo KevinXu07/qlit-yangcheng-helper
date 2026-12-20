@@ -122,6 +122,7 @@ pub fn run() {
             commands::auth::auth_capture_blocked,
             commands::auth::start_capture,
             commands::auth::remove_capture_ca,
+            commands::growth::growth_context,
             commands::growth::growth_list_plans,
             commands::growth::growth_create_plan,
             commands::growth::growth_list_activities,
