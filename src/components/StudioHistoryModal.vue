@@ -42,65 +42,97 @@ const CAT_COLORS_DARK = [
 const WEEKDAYS = "一二三四五六日";
 
 const records = ref<CampusRecord[]>([]);
+/** records 是否已来自某次快照（含缓存）；为 false 时才显示整块骨架屏。 */
+const hasRecords = ref(false);
+/** 无缓存时的首次加载（骨架屏）。 */
 const loading = ref(false);
+/** 已有缓存时的后台刷新（仅转动刷新图标）。 */
+const refreshing = ref(false);
 const error = ref("");
+/** 后台刷新失败但保留缓存列表时的轻提示。 */
+const refreshWarning = ref("");
 const loadErrorIsAuth = ref(false);
 const query = ref("");
 const category = ref("all");
 const expandedKey = ref("");
 const details = ref<Record<string, CampusRecord>>({});
-const detailLoadingId = ref("");
-const detailError = ref("");
-const detailFailedKeys = ref<Record<string, boolean>>({});
+// 详情状态按记录 id 分别保存，互不干扰。
+const detailLoading = ref<Record<string, boolean>>({});
+const detailErrors = ref<Record<string, string>>({});
+/** 进行中的详情请求：同一记录重复展开/复制时复用，不重复发请求。 */
+const detailInflight = new Map<string, Promise<CampusRecord>>();
+/** 清空详情时递增，过期请求回来后不再写入状态。 */
+let detailEpoch = 0;
+/** 历史列表请求序号，只采用最新一次的结果。 */
+let historySeq = 0;
 
-function authMessage(text: string): boolean {
-  const lower = text.toLowerCase();
-  if (lower.startsWith("网络")) return false;
-  return [
-    "session", "鉴权", "过期", "登录", "auth", "401", "403", "sso",
-    "短 jwt", "长 jwt",
-  ].some((keyword) => lower.includes(keyword));
-}
-
-function markAuthError(err: unknown): string {
+/** 只有后端明确的会话失效码才标记过期，不解析错误文案。 */
+function markSessionExpired(err: unknown): boolean {
   const api = toApiError(err);
-  const isAuth =
-    api.code === "AUTH_EXPIRED" ||
-    api.code === "AUTH_REQUIRED" ||
-    api.code === "AUTH_INVALID" ||
-    authMessage(api.message);
+  const isAuth = api.code === "AUTH_EXPIRED" || api.code === "AUTH_REQUIRED";
   if (isAuth) {
     auth.sessionValid = false;
   }
-  loadErrorIsAuth.value = isAuth;
-  return errorText(err);
+  return isAuth;
+}
+
+function without<T>(map: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...map };
+  delete next[key];
+  return next;
+}
+
+function clearDetails(): void {
+  detailEpoch += 1;
+  detailInflight.clear();
+  expandedKey.value = "";
+  details.value = {};
+  detailLoading.value = {};
+  detailErrors.value = {};
+}
+
+function applyRecords(list: CampusRecord[]): void {
+  records.value = [...list];
+  hasRecords.value = true;
+  if (
+    category.value !== "all" &&
+    !records.value.some((record) => record.category === category.value)
+  ) {
+    category.value = "all";
+  }
 }
 
 async function loadHistory(clearDetail = false): Promise<void> {
-  loading.value = true;
+  const seq = ++historySeq;
+  const background = hasRecords.value;
+  loading.value = !background;
+  refreshing.value = background;
   error.value = "";
+  refreshWarning.value = "";
   loadErrorIsAuth.value = false;
   if (clearDetail) {
-    expandedKey.value = "";
-    details.value = {};
-    detailLoadingId.value = "";
-    detailError.value = "";
-    detailFailedKeys.value = {};
+    clearDetails();
   }
   try {
     // 重新拉取最新快照，顺带刷新总览/工作台的已填统计。
     const snap = await auth.loadSnapshot();
-    records.value = [...snap.records];
-    if (
-      category.value !== "all" &&
-      !records.value.some((record) => record.category === category.value)
-    ) {
-      category.value = "all";
-    }
+    if (seq !== historySeq) return;
+    applyRecords(snap.records);
   } catch (err) {
-    error.value = markAuthError(err);
+    const isAuth = markSessionExpired(err);
+    if (seq !== historySeq) return;
+    loadErrorIsAuth.value = isAuth;
+    if (hasRecords.value) {
+      // 已有缓存：继续展示，只给出不打断的提示。
+      refreshWarning.value = errorText(err);
+    } else {
+      error.value = errorText(err);
+    }
   } finally {
-    loading.value = false;
+    if (seq === historySeq) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 
@@ -110,6 +142,14 @@ watch(
     if (!show) return;
     query.value = "";
     category.value = "all";
+    // 先用已加载的快照立即展示，再在后台刷新。
+    const cached = auth.snapshot?.records;
+    if (cached) {
+      applyRecords(cached);
+    } else {
+      records.value = [];
+      hasRecords.value = false;
+    }
     void loadHistory(true);
   },
   { immediate: true },
@@ -213,60 +253,69 @@ function excerpt(record: CampusRecord): string {
     : text;
 }
 
-async function ensureDetail(record: CampusRecord): Promise<void> {
-  const key = keyOf(record);
-  if (!needsDetail(record) || details.value[record.id]) return;
-  detailLoadingId.value = record.id;
-  detailError.value = "";
-  detailFailedKeys.value = { ...detailFailedKeys.value, [key]: false };
-  try {
-    const detail = await ipc.recordDetail(record.id);
-    details.value = { ...details.value, [record.id]: detail };
-  } catch (err) {
-    const api = toApiError(err);
-    if (
-      api.code === "AUTH_EXPIRED" ||
-      api.code === "AUTH_REQUIRED" ||
-      api.code === "AUTH_INVALID" ||
-      authMessage(api.message)
-    ) {
-      auth.sessionValid = false;
-    }
-    detailError.value = errorText(err);
-    detailFailedKeys.value = { ...detailFailedKeys.value, [key]: true };
-  } finally {
-    if (detailLoadingId.value === record.id) {
-      detailLoadingId.value = "";
-    }
+/**
+ * 读取单条记录的完整内容。已在请求中的记录直接复用同一个 Promise；
+ * 失败时写入该记录自己的错误并向调用方抛出。
+ */
+function ensureDetail(record: CampusRecord): Promise<CampusRecord> {
+  const id = record.id;
+  const cached = details.value[id];
+  if (!needsDetail(record) || cached) {
+    return Promise.resolve(cached ?? record);
   }
+  const pending = detailInflight.get(id);
+  if (pending) return pending;
+
+  const epoch = detailEpoch;
+  detailLoading.value = { ...detailLoading.value, [id]: true };
+  detailErrors.value = without(detailErrors.value, id);
+  const task = ipc
+    .recordDetail(id)
+    .then((detail) => {
+      if (epoch === detailEpoch) {
+        details.value = { ...details.value, [id]: detail };
+      }
+      return detail;
+    })
+    .catch((err: unknown) => {
+      markSessionExpired(err);
+      if (epoch === detailEpoch) {
+        detailErrors.value = { ...detailErrors.value, [id]: errorText(err) };
+      }
+      throw err;
+    })
+    .finally(() => {
+      // 被清空（重新打开/刷新）后的旧请求不再改动新状态。
+      if (detailInflight.get(id) === task) {
+        detailInflight.delete(id);
+        detailLoading.value = without(detailLoading.value, id);
+      }
+    });
+  detailInflight.set(id, task);
+  return task;
 }
 
-async function toggle(record: CampusRecord): Promise<void> {
+function toggle(record: CampusRecord): void {
   if (isExpanded(record)) {
     expandedKey.value = "";
-    detailError.value = "";
     return;
   }
   expandedKey.value = keyOf(record);
-  detailError.value = "";
-  if (needsDetail(record)) {
-    await ensureDetail(record);
-  }
+  // 错误已写入该记录的 detailErrors，在展开区域内展示。
+  void ensureDetail(record).catch(() => undefined);
 }
 
-async function retryDetail(record: CampusRecord): Promise<void> {
-  await ensureDetail(record);
+function retryDetail(record: CampusRecord): void {
+  void ensureDetail(record).catch(() => undefined);
 }
 
 async function copyRecord(record: CampusRecord): Promise<void> {
-  let target = displayRecord(record);
-  if (needsDetail(record) && !details.value[record.id]) {
-    await ensureDetail(record);
-    if (detailError.value) {
-      studio.showToast("error", detailError.value);
-      return;
-    }
-    target = displayRecord(record);
+  let target: CampusRecord;
+  try {
+    target = await ensureDetail(record);
+  } catch (err) {
+    studio.showToast("error", errorText(err));
+    return;
   }
   const text = `${target.rq} ${target.category}\n\n行为记录：\n${target.xwjl}\n\n总结反思：\n${target.zjfs}`;
   try {
@@ -288,8 +337,12 @@ function goConnect(): void {
 }
 
 function detailFailed(record: CampusRecord): boolean {
-  return !!detailFailedKeys.value[keyOf(record)];
+  return !!record.id && !!detailErrors.value[record.id] && !details.value[record.id];
 }
+
+// NModal 内容经 Teleport 渲染，scoped 样式到不了卡片根节点，宽度直接用内联样式；
+// 最小窗口 960px 时左右仍各留 32px。
+const MODAL_STYLE = { width: "min(920px, calc(100vw - 64px))" };
 </script>
 
 <template>
@@ -298,6 +351,7 @@ function detailFailed(record: CampusRecord): boolean {
     preset="card"
     :bordered="false"
     class="history-modal"
+    :style="MODAL_STYLE"
   >
     <template #header>
       <div class="history-head">
@@ -316,11 +370,32 @@ function detailFailed(record: CampusRecord): boolean {
           class="history-icon-btn"
           title="刷新历史记录"
           aria-label="刷新历史记录"
-          :disabled="loading"
+          :disabled="loading || refreshing"
           @click="loadHistory(true)"
         >
-          <RefreshCw :size="17" :stroke-width="1.7" />
+          <RefreshCw
+            :size="17"
+            :stroke-width="1.7"
+            class="history-refresh-icon"
+            :class="{ spinning: loading || refreshing }"
+          />
         </button>
+      </div>
+
+      <div v-if="refreshWarning" class="history-warning" role="status">
+        <CircleAlert :size="14" :stroke-width="1.7" class="history-warning-icon" />
+        <span class="history-warning-text">
+          刷新失败，以下为上次加载的记录：{{ refreshWarning }}
+        </span>
+        <NButton
+          v-if="loadErrorIsAuth"
+          size="tiny"
+          type="primary"
+          secondary
+          @click="goConnect"
+        >
+          重新连接
+        </NButton>
       </div>
 
       <label class="history-search">
@@ -431,7 +506,8 @@ function detailFailed(record: CampusRecord): boolean {
                 aria-label="复制全文"
                 @click="copyRecord(record)"
               >
-                <Copy :size="15" :stroke-width="1.7" />
+                <NSpin v-if="detailLoading[record.id]" :size="14" />
+                <Copy v-else :size="15" :stroke-width="1.7" />
               </button>
             </div>
 
@@ -444,17 +520,17 @@ function detailFailed(record: CampusRecord): boolean {
 
             <div v-else class="history-detail">
               <div
-                v-if="detailLoadingId === record.id"
+                v-if="detailLoading[record.id]"
                 class="history-detail-state"
               >
                 <NSpin :size="16" />
                 <span>正在读取完整内容…</span>
               </div>
               <div
-                v-else-if="detailFailed(record) && !details[record.id]"
+                v-else-if="detailFailed(record)"
                 class="history-detail-state error"
               >
-                <span>{{ detailError }}</span>
+                <span>{{ detailErrors[record.id] }}</span>
                 <NButton size="tiny" @click="retryDetail(record)">重试</NButton>
               </div>
               <template v-else>
@@ -486,10 +562,6 @@ function detailFailed(record: CampusRecord): boolean {
 </template>
 
 <style scoped>
-.history-modal {
-  width: min(860px, calc(100vw - 48px));
-}
-
 .history-head {
   display: flex;
   align-items: center;
@@ -551,6 +623,44 @@ function detailFailed(record: CampusRecord): boolean {
 .history-icon-btn:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+.history-refresh-icon.spinning {
+  animation: history-spin 1s linear infinite;
+}
+
+@keyframes history-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+html[data-reduce-motion="1"] .history-refresh-icon.spinning {
+  animation: none;
+}
+
+.history-warning {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  color: var(--text-soft);
+  line-height: 1.5;
+}
+
+.history-warning-icon {
+  color: var(--amber);
+  flex-shrink: 0;
+}
+
+.history-warning-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
 }
 
 .history-search {

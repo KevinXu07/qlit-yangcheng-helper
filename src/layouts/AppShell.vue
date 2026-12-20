@@ -30,7 +30,7 @@ const studio = useStudioStore();
 const route = useRoute();
 const router = useRouter();
 
-const NAV_WIDTH = 112;
+// 导航项宽度由 CSS 变量 --nav-w 控制（窄窗口下收紧），高亮条/进行中圆点按序号定位。
 const items = [
   { path: "/", key: "overview", label: "总览", icon: LayoutDashboard },
   { path: "/studio", key: "studio", label: "工作台", icon: NotebookPen },
@@ -43,9 +43,10 @@ const activeIndex = computed(() => {
   return index >= 0 ? index : -1;
 });
 
-const highlightLeft = computed(() =>
-  activeIndex.value >= 0 ? activeIndex.value * NAV_WIDTH + (NAV_WIDTH - 26) / 2 : 0,
-);
+/** 导航提示文字：附带 Alt+序号 快捷键（按视觉顺序）。 */
+function navTitle(label: string, index: number): string {
+  return `${label}（Alt+${index + 1}）`;
+}
 
 const themeIcon = computed(() =>
   app.themeMode === "light" ? Sun : app.themeMode === "dark" ? Moon : Contrast,
@@ -92,10 +93,9 @@ const capsuleTone = computed(() => {
 
 const capsuleTip = computed(() => (auth.demo ? "退出示例" : "前往连接页"));
 
-const studioDotLeft = (() => {
-  const studioIndex = items.findIndex((item) => item.key === "studio");
-  const index = studioIndex >= 0 ? studioIndex : 0;
-  return index * NAV_WIDTH + NAV_WIDTH - 15;
+const studioIndex = (() => {
+  const index = items.findIndex((item) => item.key === "studio");
+  return index >= 0 ? index : 0;
 })();
 
 function selectItem(path: string): void {
@@ -210,14 +210,16 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
           <span
             v-show="activeIndex >= 0"
             class="nav-highlight"
-            :style="{ transform: `translateX(${highlightLeft}px)` }"
+            :style="{ '--nav-index': Math.max(activeIndex, 0) }"
           />
           <button
-            v-for="item in items"
+            v-for="(item, index) in items"
             :key="item.key"
             type="button"
             class="nav-item"
             :class="{ active: route.path === item.path }"
+            :title="navTitle(item.label, index)"
+            :aria-keyshortcuts="`Alt+${index + 1}`"
             @click="selectItem(item.path)"
           >
             <component :is="item.icon" :size="18" :stroke-width="1.7" />
@@ -226,7 +228,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
           <span
             v-show="studio.busy"
             class="busy-dot"
-            :style="{ left: `${studioDotLeft}px` }"
+            :style="{ '--nav-index': studioIndex }"
             title="工作台进行中"
           />
         </div>
@@ -327,8 +329,10 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   cursor: pointer;
   padding: 4px 0;
   color: var(--text);
-  flex: 1;
-  min-width: 0;
+  flex: 1 0 0%;
+  /* 不小于标题自身宽度，窄窗口下也不会溢出/压到导航。 */
+  min-width: max-content;
+  white-space: nowrap;
   justify-content: flex-start;
 }
 
@@ -346,6 +350,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 }
 
 .nav-tabs {
+  --nav-w: 112px;
   position: relative;
   display: flex;
   align-items: stretch;
@@ -359,6 +364,9 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   height: 2.5px;
   border-radius: 2px;
   background: var(--accent);
+  transform: translateX(
+    calc(var(--nav-index, 0) * var(--nav-w) + (var(--nav-w) - 26px) / 2)
+  );
   transition: transform 300ms cubic-bezier(0.22, 0.61, 0.21, 1);
 }
 
@@ -371,7 +379,7 @@ html[data-reduce-motion="1"] .nav-highlight {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  width: 112px;
+  width: var(--nav-w);
   height: 40px;
   border: none;
   border-radius: 20px;
@@ -395,6 +403,7 @@ html[data-reduce-motion="1"] .nav-highlight {
 .busy-dot {
   position: absolute;
   top: 9px;
+  left: calc(var(--nav-index, 0) * var(--nav-w) + var(--nav-w) - 15px);
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -521,6 +530,19 @@ html[data-reduce-motion="1"] .busy-dot {
   overflow-y: auto;
   outline: none;
   background: var(--bg);
+}
+
+/* 窄窗口（最小 960px）：收紧导航项，品牌区留出余量。
+ * 960px 时：可分配 924 - 3×12 间距 - 导航 384 - 窗口按钮 140 - 右侧外边距 10 = 354，
+ * 品牌区/右侧各约 177px，品牌内容约 155px，不再溢出且与导航留有间距。 */
+@media (max-width: 1100px) {
+  .nav-tabs {
+    --nav-w: 96px;
+  }
+
+  .nav-item {
+    gap: 6px;
+  }
 }
 
 @media (max-width: 760px) {

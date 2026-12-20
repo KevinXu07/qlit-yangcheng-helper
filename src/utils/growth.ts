@@ -1,4 +1,6 @@
-import type { GrowthScoreItem } from "../types";
+import type { useDialog } from "naive-ui";
+
+import type { GrowthPlan, GrowthScoreItem } from "../types";
 
 /** 活动富文本是否为空：有图片则非空；去标签与 &nbsp; 后无文字视为空（与后端判定一致）。 */
 export function isBlankActivityHtml(html: string): boolean {
@@ -24,4 +26,51 @@ export function scoreValue(
 /** 取日期部分（CREATETIME 形如 `YYYY-MM-DD HH:mm:ss`）。 */
 export function growthDatePart(value: string): string {
   return value.trim().split(/\s+/)[0] || "—";
+}
+
+/** 只有这两类错误码代表会话真失效/缺失；绝不按文案关键词判断。 */
+export function isSessionLostCode(code: string): boolean {
+  return code === "AUTH_EXPIRED" || code === "AUTH_REQUIRED";
+}
+
+/** 写入请求超时/网络中断：服务端可能已经保存，也可能没有。 */
+export function isUncertainWriteCode(code: string): boolean {
+  return code === "TIMEOUT" || code === "NETWORK";
+}
+
+/** 列表中内容（去首尾空白后）与给定文本完全一致的计划条数。 */
+export function countPlansWithContent(plans: GrowthPlan[], content: string): number {
+  const target = content.trim();
+  if (!target) return 0;
+  return plans.filter((plan) => (plan.content ?? "").trim() === target).length;
+}
+
+type DialogApi = ReturnType<typeof useDialog>;
+type DialogOptions = Parameters<DialogApi["warning"]>[0];
+
+/**
+ * 用 Naive 对话框做确认，返回 Promise<boolean>（Tauri 中不能用 window.confirm）。
+ * 点击确认为 true；取消、关闭、点遮罩均为 false。
+ */
+export function askConfirm(
+  dialog: DialogApi,
+  options: Omit<DialogOptions, "onPositiveClick" | "onNegativeClick" | "onAfterLeave"> & {
+    kind?: "warning" | "info";
+  },
+): Promise<boolean> {
+  const { kind = "warning", ...rest } = options;
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (value: boolean): void => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    dialog[kind]({
+      ...rest,
+      onPositiveClick: () => done(true),
+      onNegativeClick: () => done(false),
+      onAfterLeave: () => done(false),
+    });
+  });
 }

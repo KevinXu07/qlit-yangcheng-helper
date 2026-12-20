@@ -14,6 +14,7 @@ import type {
   GeneratedContent,
   GrowthActivity,
   GrowthActivityInput,
+  GrowthContext,
   GrowthPlan,
   GrowthScoreDetail,
   GrowthScoreRecord,
@@ -132,6 +133,7 @@ export const ipc = {
   demoMode: () => invoke<boolean>("demo_mode"),
 
   // 养成教育线上模块
+  growthContext: () => invoke<GrowthContext>("growth_context"),
   growthListPlans: () => invoke<GrowthPlan[]>("growth_list_plans"),
   growthCreatePlan: (content: string) =>
     invoke<void>("growth_create_plan", { content }),

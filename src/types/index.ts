@@ -409,3 +409,10 @@ export interface GrowthScoreDetail {
   items: GrowthScoreItem[];
   total: string;
 }
+
+/** 写入目标学期；is_current=false 表示服务端未标记当前学期，后端会拒绝写入。 */
+export interface GrowthContext {
+  term_id: string;
+  term_name: string;
+  is_current: boolean;
+}

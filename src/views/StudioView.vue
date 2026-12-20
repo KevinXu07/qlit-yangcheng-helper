@@ -983,7 +983,11 @@ watch(
             <span class="history-card-text">
               <span class="serif history-card-title">历史填写记录</span>
               <span class="history-card-desc">
-                查看本学期已填写的 {{ auth.snapshot?.records.length ?? 0 }} 篇记录
+                <!-- 快照未加载时不显示数量，避免误显示「0 篇」。 -->
+                <template v-if="auth.snapshot">
+                  查看本学期已填写的 {{ auth.snapshot.records.length }} 篇记录
+                </template>
+                <template v-else>查看本学期已填写的记录</template>
               </span>
             </span>
             <ChevronRight :size="18" :stroke-width="1.7" class="muted-icon" />

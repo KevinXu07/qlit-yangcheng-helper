@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
-import { NButton } from "naive-ui";
+import { onBeforeRouteLeave, useRouter } from "vue-router";
+import { NButton, useDialog } from "naive-ui";
 import {
   Award,
   CircleAlert,
@@ -17,10 +17,12 @@ import GrowthScorePanel from "../components/growth/GrowthScorePanel.vue";
 import GrowthSelfEvalPanel from "../components/growth/GrowthSelfEvalPanel.vue";
 import { useAuthStore } from "../stores/auth";
 import { useGrowthStore } from "../stores/growth";
+import { askConfirm } from "../utils/growth";
 
 const auth = useAuthStore();
 const growth = useGrowthStore();
 const router = useRouter();
+const dialog = useDialog();
 
 const tabs = [
   { key: "plan", label: "制定计划", icon: ClipboardList },
@@ -34,13 +36,38 @@ type TabKey = (typeof tabs)[number]["key"];
 const activeTab = ref<TabKey>("plan");
 const connected = computed(() => auth.demo || auth.session.stored);
 
+const planPanel = ref<InstanceType<typeof GrowthPlanPanel> | null>(null);
+const activityPanel = ref<InstanceType<typeof GrowthActivityPanel> | null>(null);
+
 // 每次进入页面重置缓存；各面板在激活且未加载时自行拉取。
 growth.reset();
+
+/** 重新加载当前标签页的数据（重置后面板的 active 未变化，不会自行触发加载）。 */
+function reloadActiveTab(): void {
+  switch (activeTab.value) {
+    case "plan":
+      void growth.loadPlans();
+      break;
+    case "activity":
+      void growth.loadActivities();
+      break;
+    case "scores":
+      void growth.loadScores();
+      break;
+    default:
+      break;
+  }
+}
+
+// 示例模式切换或会话身份变化（重新连接/清除凭据）后，旧数据不再属于当前账号：
+// 重置缓存并重新加载学期与当前标签页。
 watch(
-  () => auth.demo,
+  () => [auth.demo, auth.session.stored, auth.session.masked] as const,
   () => {
     growth.reset();
-    activeTab.value = "plan";
+    if (!connected.value) return;
+    void growth.loadContext();
+    reloadActiveTab();
   },
 );
 
@@ -53,10 +80,62 @@ onMounted(async () => {
       return;
     }
   }
+  if (!growth.context && !growth.contextLoading) {
+    void growth.loadContext();
+  }
   if (!auth.demo && !auth.snapshot) {
     void auth.loadSnapshot().catch(() => undefined);
   }
 });
+
+// 计划/活动提交后不可撤销，草稿只存在于页面内：离开前确认，避免误丢。
+// 各标签页用 v-show 常驻，切换标签不会丢草稿，无需拦截。
+onBeforeRouteLeave(async () => {
+  const drafts: string[] = [];
+  if (planPanel.value?.hasDraft()) drafts.push("计划");
+  if (activityPanel.value?.hasDraft()) drafts.push("活动内容");
+  if (!drafts.length) return true;
+  return askConfirm(dialog, {
+    kind: "warning",
+    title: "离开养成教育？",
+    content: `还有未提交的${drafts.join("和")}，离开后将丢失。`,
+    positiveText: "离开",
+    negativeText: "留下",
+  });
+});
+
+function tabId(key: TabKey): string {
+  return `growth-tab-${key}`;
+}
+
+function panelId(key: TabKey): string {
+  return `growth-panel-${key}`;
+}
+
+/** 标签页键盘导航（左右方向键 / Home / End），配合 roving tabindex。 */
+function onTabKeydown(event: KeyboardEvent, index: number): void {
+  let next: number;
+  switch (event.key) {
+    case "ArrowRight":
+      next = (index + 1) % tabs.length;
+      break;
+    case "ArrowLeft":
+      next = (index - 1 + tabs.length) % tabs.length;
+      break;
+    case "Home":
+      next = 0;
+      break;
+    case "End":
+      next = tabs.length - 1;
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  const key = tabs[next].key;
+  activeTab.value = key;
+  document.getElementById(tabId(key))?.focus();
+}
 </script>
 
 <template>
@@ -70,17 +149,7 @@ onMounted(async () => {
       </div>
     </header>
 
-    <section v-if="auth.demo" class="growth-card growth-gate-card">
-      <span class="growth-gate-icon">
-        <CircleAlert :size="26" :stroke-width="1.7" />
-      </span>
-      <h2 class="serif growth-gate-title">示例模式不连接校园平台</h2>
-      <p class="growth-hint">
-        请先点击右上角「示例模式」退出，然后连接本人的校园账号，再使用养成教育线上功能。
-      </p>
-    </section>
-
-    <section v-else-if="!connected" class="growth-card growth-gate-card">
+    <section v-if="!connected" class="growth-card growth-gate-card">
       <span class="growth-gate-icon muted">
         <Link2Off :size="26" :stroke-width="1.7" />
       </span>
@@ -90,7 +159,14 @@ onMounted(async () => {
     </section>
 
     <template v-else>
-      <div v-if="auth.sessionValid === false" class="growth-banner">
+      <!-- 示例模式：后端仍拒绝所有养成教育命令，这里只用本地示例数据做只读预览。 -->
+      <div v-if="auth.demo" class="growth-banner" role="status">
+        <CircleAlert :size="16" :stroke-width="1.8" />
+        <span class="grow">
+          示例数据，仅供预览，提交已禁用。退出示例模式并连接本人校园账号后可使用线上功能。
+        </span>
+      </div>
+      <div v-else-if="auth.sessionValid === false" class="growth-banner">
         <CircleAlert :size="16" :stroke-width="1.8" />
         <span class="grow">登录已过期，请重新连接校园账号。</span>
         <button
@@ -104,31 +180,52 @@ onMounted(async () => {
 
       <div class="growth-tabs" role="tablist" aria-label="养成教育模块">
         <button
-          v-for="tab in tabs"
+          v-for="(tab, index) in tabs"
+          :id="tabId(tab.key)"
           :key="tab.key"
           type="button"
           role="tab"
           class="growth-tab"
           :class="{ active: activeTab === tab.key }"
           :aria-selected="activeTab === tab.key"
+          :aria-controls="panelId(tab.key)"
+          :tabindex="activeTab === tab.key ? 0 : -1"
           @click="activeTab = tab.key"
+          @keydown="onTabKeydown($event, index)"
         >
           <component :is="tab.icon" :size="17" :stroke-width="1.7" />
           <span>{{ tab.label }}</span>
         </button>
       </div>
 
-      <GrowthPlanPanel v-show="activeTab === 'plan'" :active="activeTab === 'plan'" />
+      <GrowthPlanPanel
+        v-show="activeTab === 'plan'"
+        :id="panelId('plan')"
+        ref="planPanel"
+        role="tabpanel"
+        :aria-labelledby="tabId('plan')"
+        :active="activeTab === 'plan'"
+      />
       <GrowthActivityPanel
         v-show="activeTab === 'activity'"
+        :id="panelId('activity')"
+        ref="activityPanel"
+        role="tabpanel"
+        :aria-labelledby="tabId('activity')"
         :active="activeTab === 'activity'"
       />
       <GrowthSelfEvalPanel
         v-show="activeTab === 'self'"
+        :id="panelId('self')"
+        role="tabpanel"
+        :aria-labelledby="tabId('self')"
         :active="activeTab === 'self'"
       />
       <GrowthScorePanel
         v-show="activeTab === 'scores'"
+        :id="panelId('scores')"
+        role="tabpanel"
+        :aria-labelledby="tabId('scores')"
         :active="activeTab === 'scores'"
       />
     </template>
