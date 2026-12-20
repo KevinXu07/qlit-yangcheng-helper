@@ -70,7 +70,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: "QLIT 养成教育助手 ${{ github.ref_name }}"
+          releaseName: "QLIT养成教育助手 ${{ github.ref_name }}"
           releaseBody: |
             自动构建产物。请核对 Release 附件与 `latest.json` 后再分发。
           releaseDraft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
