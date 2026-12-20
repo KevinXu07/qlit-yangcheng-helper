@@ -362,3 +362,50 @@ export function defaultSettings(): AppSettings {
     ai_preset: "智谱 GLM",
   };
 }
+// ── 养成教育线上模块（制定计划 / 养成活动 / 学生自评 / 养成成绩）──
+
+export interface GrowthPlan {
+  id: string;
+  term_name: string;
+  created_at: string;
+  score: string;
+  content: string;
+}
+
+export interface GrowthActivity {
+  id: string;
+  term_name: string;
+  count: string;
+  score: string;
+  flag: boolean;
+}
+
+export interface GrowthActivityInput {
+  activity_id: string;
+  content_html: string;
+  images: string[];
+}
+
+export interface GrowthUploadedImage {
+  url: string;
+  name: string;
+}
+
+export interface GrowthScoreRecord {
+  id: string;
+  term_id: string;
+  term_name: string;
+  score: string;
+}
+
+export interface GrowthScoreItem {
+  code: string;
+  name: string;
+  score: string;
+}
+
+export interface GrowthScoreDetail {
+  term_id: string;
+  items: GrowthScoreItem[];
+  total: string;
+}

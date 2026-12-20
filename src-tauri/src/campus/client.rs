@@ -16,8 +16,12 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
+use crate::campus::growth;
 use crate::campus::session::shared_client;
-use crate::dto::CampusRecord;
+use crate::dto::{
+    CampusRecord, GrowthActivity, GrowthActivityInput, GrowthPlan, GrowthScoreDetail,
+    GrowthScoreRecord, GrowthUploadedImage,
+};
 use crate::error::{preview, read_body_limited, AppError, AppResult, ErrorCode};
 
 /// 校园响应体上限（SSO 页面 + 记录列表都有余量）。
@@ -43,6 +47,14 @@ pub mod lk {
     #[allow(dead_code)]
     pub const RECORD_DETAIL: &str = "68991300";
     pub const UPDATE: &str = "03180205";
+    // 养成教育线上模块（制定计划 / 养成活动 / 学生自评 / 养成成绩）
+    pub const PLAN_LIST: &str = "65160245";
+    pub const PLAN_CREATE: &str = "08667586";
+    pub const ACTIVITY_LIST: &str = "90538554";
+    pub const ACTIVITY_CREATE: &str = "01737731";
+    pub const SELF_EVAL_SUBMIT: &str = "79654066";
+    pub const SCORE_LIST: &str = "55672714";
+    pub const SCORE_DETAIL: &str = "03520278";
 }
 
 /// `%Y-%m-%d %H:%M:%S` 本地时间，对齐旧版 `now_str()`。
@@ -448,6 +460,197 @@ impl YangchengClient {
             .post_lk(lk::UPDATE, &json!({"INFO": info, "A": a, "z": self.xn}))
             .await?;
         Ok(evaluate_submit_response(&resp))
+    }
+
+    // ──────────────────────── 养成教育线上模块 ────────────────────────
+
+    /// 列表类接口签名：`sign(now)`。
+    fn list_signature(&self) -> String {
+        let now = now_str();
+        sign(&[&now])
+    }
+
+    /// 写入类接口签名：`sign(当前学期, now)`。
+    fn write_signature(&self) -> String {
+        let now = now_str();
+        sign(&[&self.xn, &now])
+    }
+
+    fn ensure_submit_ok(resp: &Value, label: &str) -> AppResult<()> {
+        let (ok, reason) = evaluate_submit_response(resp);
+        if ok {
+            Ok(())
+        } else {
+            Err(AppError::campus(format!("{}失败：{}", label, reason)))
+        }
+    }
+
+    /// 制定计划列表（lk=65160245）。
+    pub async fn growth_plans(&self) -> AppResult<Vec<GrowthPlan>> {
+        let a = self.list_signature();
+        let resp = self.post_lk(lk::PLAN_LIST, &json!({"A": a})).await?;
+        let value = resolve_message(&resp, "计划记录")?;
+        growth::parse_plans(&value)
+    }
+
+    /// 新增制定计划（lk=08667586）：CONTENT + A + XNXQID。
+    pub async fn growth_create_plan(&self, content: &str) -> AppResult<()> {
+        let content = growth::validate_plan_content(content)?;
+        let a = self.write_signature();
+        let resp = self
+            .post_lk(
+                lk::PLAN_CREATE,
+                &json!({"CONTENT": content, "A": a, "XNXQID": self.xn}),
+            )
+            .await?;
+        Self::ensure_submit_ok(&resp, "保存计划")
+    }
+
+    /// 养成活动记录列表（lk=90538554）。
+    pub async fn growth_activities(&self) -> AppResult<Vec<GrowthActivity>> {
+        let a = self.list_signature();
+        let resp = self.post_lk(lk::ACTIVITY_LIST, &json!({"A": a})).await?;
+        let value = resolve_message(&resp, "活动记录")?;
+        growth::parse_activities(&value)
+    }
+
+    /// 新增养成活动（lk=01737731）：INFO{XNXQID,HDXQ,IMGS,ID} + A + z。
+    pub async fn growth_create_activity(&self, input: &GrowthActivityInput) -> AppResult<()> {
+        let id = growth::validate_activity_id(&input.activity_id)?;
+        let (html, images) = growth::validate_activity_content(&input.content_html, &input.images)?;
+        let a = self.write_signature();
+        let info = json!({
+            "XNXQID": self.xn,
+            "HDXQ": html,
+            "IMGS": images.join(","),
+            "ID": id,
+        });
+        let resp = self
+            .post_lk(
+                lk::ACTIVITY_CREATE,
+                &json!({"INFO": info, "A": a, "z": self.xn}),
+            )
+            .await?;
+        Self::ensure_submit_ok(&resp, "保存活动")
+    }
+
+    /// 上传活动图片（multipart：XNXQID、ID、file）。返回 (服务器 URL, 文件名)。
+    pub async fn growth_upload_activity_image(
+        &self,
+        activity_id: &str,
+        file_name: &str,
+        data_base64: &str,
+    ) -> AppResult<GrowthUploadedImage> {
+        let activity_id = growth::validate_activity_id(activity_id)?;
+        let (safe_name, bytes, mime) =
+            growth::prepare_image_upload(&activity_id, file_name, data_base64)?;
+        let boundary = format!("----qlit{:016x}", rand::random::<u64>());
+        let body = growth::build_image_multipart(
+            &boundary,
+            &self.xn,
+            &activity_id,
+            &safe_name,
+            mime,
+            &bytes,
+        );
+        let response = self
+            .http
+            .post(format!("{}/yangchengjiaoyu/uploadHuoDongImg", self.base))
+            .header("User-Agent", UA)
+            .header("Authorization", &self.jwt_long)
+            .header(
+                "Cookie",
+                format!("JSESSIONID={}; HHMM=18", self.ycj_jsession),
+            )
+            .header("Origin", &self.base)
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={}", boundary),
+            )
+            .body(body)
+            .send()
+            .await?;
+        let payload = Self::parse_json_response(response, "活动图片上传").await?;
+        if !growth::truthy(payload.get("success")) {
+            let msg = payload
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let reason = if msg.is_empty() {
+                preview(&payload.to_string(), 180)
+            } else {
+                preview(&msg, 180)
+            };
+            return Err(AppError::campus(format!("图片上传失败：{}", reason)));
+        }
+        let path = payload
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if path.is_empty() {
+            return Err(AppError::campus_protocol("活动图片上传未返回路径"));
+        }
+        let clean_path = path.split(['?', '#']).next().unwrap_or(&path);
+        let name = clean_path.rsplit('/').next().unwrap_or("").to_string();
+        if name.is_empty() {
+            return Err(AppError::campus_protocol(format!(
+                "活动图片上传返回路径异常：{}",
+                preview(&path, 120)
+            )));
+        }
+        let url = if path.starts_with("http://") || path.starts_with("https://") {
+            path.clone()
+        } else if path.starts_with('/') {
+            format!("{}{}", self.base, path)
+        } else {
+            format!("{}/{}", self.base, path)
+        };
+        Ok(GrowthUploadedImage { url, name })
+    }
+
+    /// 学生自评成绩提交（lk=79654066）：SCORE + A + XNXQID。
+    pub async fn growth_submit_self_eval(&self, score: &str) -> AppResult<()> {
+        let score = growth::validate_self_eval_score(score)?;
+        let a = self.write_signature();
+        let resp = self
+            .post_lk(
+                lk::SELF_EVAL_SUBMIT,
+                &json!({"SCORE": score, "A": a, "XNXQID": self.xn}),
+            )
+            .await?;
+        Self::ensure_submit_ok(&resp, "保存自评成绩")
+    }
+
+    /// 养成成绩学期汇总列表（lk=55672714）。
+    pub async fn growth_score_records(&self) -> AppResult<Vec<GrowthScoreRecord>> {
+        let a = self.list_signature();
+        let resp = self.post_lk(lk::SCORE_LIST, &json!({"A": a})).await?;
+        let value = resolve_message(&resp, "养成成绩列表")?;
+        growth::parse_score_records(&value)
+    }
+
+    /// 养成成绩明细（lk=03520278）：XNXQID + A（sign(term_id, now)）。
+    pub async fn growth_score_detail(&self, term_id: &str) -> AppResult<GrowthScoreDetail> {
+        let term_id = term_id.trim();
+        if term_id.is_empty()
+            || term_id.chars().count() > 128
+            || !term_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(AppError::validation("term_id", "学期编号格式异常"));
+        }
+        let now = now_str();
+        let a = sign(&[term_id, &now]);
+        let resp = self
+            .post_lk(lk::SCORE_DETAIL, &json!({"XNXQID": term_id, "A": a}))
+            .await?;
+        let value = resolve_message(&resp, "养成成绩明细")?;
+        growth::parse_score_detail(&value, term_id)
     }
 }
 

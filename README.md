@@ -16,7 +16,8 @@
 - AI：OpenAI Chat Completions / Responses / 兼容服务，自定义 Base、模型、Key、提示词、字数
 - 日志：tracing 统一后端，内存 2000 条 + 每日文件 + 导出，自动脱敏
 - 更新：Tauri Updater（签名验证），支持自定义更新地址、进度与失败提示
-- UI：浅色/深色/跟随系统，`Alt+1..6` 导航
+- 养成教育线上：制定计划、养成活动（富文本 + 图片上传）、学生自评、养成成绩明细
+- UI：沉浸式标题栏、浅色/深色/跟随系统，`Alt+1..4` 导航
 
 ## 与旧版的关键差异
 
@@ -67,8 +68,8 @@ cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings &
 | --- | --- |
 | `cargo fmt --check` | 通过 |
 | `cargo clippy --all-targets -D warnings` | 通过 |
-| Rust 单元测试 | 126 项通过 |
-| Rust 集成测试（wiremock） | 11 项通过 |
+| Rust 单元测试 | 160 项通过 |
+| Rust 集成测试（wiremock） | 12 项通过 |
 | 前端 `vue-tsc --noEmit` | 通过 |
 | 前端 Vitest | 7 项通过 |
 | 可执行文件 | 约 8.8 MiB（`target/release/qlit-yangcheng-helper.exe`） |

@@ -11,6 +11,7 @@ import {
   Moon,
   NotebookPen,
   Settings as SettingsIcon,
+  Sprout,
   Square,
   Sun,
   X,
@@ -33,6 +34,7 @@ const NAV_WIDTH = 112;
 const items = [
   { path: "/", key: "overview", label: "总览", icon: LayoutDashboard },
   { path: "/studio", key: "studio", label: "工作台", icon: NotebookPen },
+  { path: "/growth", key: "growth", label: "养成", icon: Sprout },
   { path: "/settings", key: "settings", label: "设置", icon: SettingsIcon },
 ] as const;
 
@@ -90,8 +92,17 @@ const capsuleTone = computed(() => {
 
 const capsuleTip = computed(() => (auth.demo ? "退出示例" : "前往连接页"));
 
+const studioDotLeft = (() => {
+  const studioIndex = items.findIndex((item) => item.key === "studio");
+  const index = studioIndex >= 0 ? studioIndex : 0;
+  return index * NAV_WIDTH + NAV_WIDTH - 15;
+})();
+
 function selectItem(path: string): void {
-  if ((path === "/" || path === "/studio") && !connected.value) {
+  if (
+    (path === "/" || path === "/studio" || path === "/growth") &&
+    !connected.value
+  ) {
     studio.showToast("info", "请先连接校园账号");
   }
   void router.push(path);
@@ -215,7 +226,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
           <span
             v-show="studio.busy"
             class="busy-dot"
-            :style="{ left: `${2 * NAV_WIDTH - 15}px` }"
+            :style="{ left: `${studioDotLeft}px` }"
             title="工作台进行中"
           />
         </div>

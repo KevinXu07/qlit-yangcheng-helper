@@ -601,6 +601,71 @@ pub struct RecordUpdateInput {
     pub zjfs: String,
 }
 
+// ──────────────────────── 养成教育线上模块（制定计划/养成活动/学生自评/养成成绩） ────────────────────────
+
+/// 制定计划记录（lk=65160245）。字段名对齐服务端（XNXQ=学期名称、CREATETIME、SCORE）。
+#[derive(Debug, Clone, Serialize)]
+pub struct GrowthPlan {
+    pub id: String,
+    pub term_name: String,
+    pub created_at: String,
+    pub score: String,
+    /// 服务端若在列表内返回计划正文则带出；不返回时为空。
+    pub content: String,
+}
+
+/// 养成活动记录（lk=90538554）：每学期一条汇总，NUM=参加活动篇数。
+#[derive(Debug, Clone, Serialize)]
+pub struct GrowthActivity {
+    pub id: String,
+    pub term_name: String,
+    pub count: String,
+    pub score: String,
+    /// 原页面在 FLAG 为假时显示提示角标；保持同一语义。
+    pub flag: bool,
+}
+
+/// 新增养成活动请求（lk=01737731）。ID 由前端生成并在图片上传时复用。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GrowthActivityInput {
+    pub activity_id: String,
+    pub content_html: String,
+    pub images: Vec<String>,
+}
+
+/// 活动图片上传结果（POST /yangchengjiaoyu/uploadHuoDongImg）。
+#[derive(Debug, Clone, Serialize)]
+pub struct GrowthUploadedImage {
+    pub url: String,
+    pub name: String,
+}
+
+/// 养成成绩学期汇总（lk=55672714）。
+#[derive(Debug, Clone, Serialize)]
+pub struct GrowthScoreRecord {
+    pub id: String,
+    pub term_id: String,
+    pub term_name: String,
+    pub score: String,
+}
+
+/// 养成成绩明细项（lk=03520278）：XH 为指标编号 1..9，NAME/SCORE 由服务端给出。
+#[derive(Debug, Clone, Serialize)]
+pub struct GrowthScoreItem {
+    pub code: String,
+    pub name: String,
+    pub score: String,
+}
+
+/// 养成成绩明细 + 合计。
+#[derive(Debug, Clone, Serialize)]
+pub struct GrowthScoreDetail {
+    pub term_id: String,
+    pub items: Vec<GrowthScoreItem>,
+    pub total: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

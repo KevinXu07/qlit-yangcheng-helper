@@ -1,4 +1,5 @@
 pub mod client;
+pub mod growth;
 pub mod session;
 
 use crate::campus::client::YangchengClient;
@@ -12,6 +13,15 @@ pub async fn authenticate(student_session: &str) -> AppResult<YangchengClient> {
     client.load_student().await?;
     client.load_terms().await?;
     client.load_categories().await?;
+    Ok(client)
+}
+
+/// 只走鉴权链并加载学期列表（养成教育线上模块写入类接口需要当前学期）。
+/// 不拉学生/类别/记录，减少手动操作的请求数。
+pub async fn authenticate_basic(student_session: &str) -> AppResult<YangchengClient> {
+    let mut client = YangchengClient::new(student_session)?;
+    client.auth().await?;
+    client.load_terms().await?;
     Ok(client)
 }
 

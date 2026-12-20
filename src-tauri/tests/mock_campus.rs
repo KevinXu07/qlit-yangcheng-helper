@@ -12,7 +12,7 @@ use qlit_yangcheng_helper_lib::ai::client::{list_models, post_ai_completion};
 use qlit_yangcheng_helper_lib::ai::generate::{generate_draft, DraftInput, DraftLimits};
 use qlit_yangcheng_helper_lib::campus::client::{looks_like_duplicate, YangchengClient};
 use qlit_yangcheng_helper_lib::campus::session::classify_session_response;
-use qlit_yangcheng_helper_lib::dto::AiConfig;
+use qlit_yangcheng_helper_lib::dto::{AiConfig, GrowthActivityInput};
 
 const SSO_PAGE: &str = r#"<html><script>localStorage.setItem("Authorization", "eyJshort.token.value");</script></html>"#;
 
@@ -354,4 +354,151 @@ async fn oversized_ai_body_is_rejected() {
         qlit_yangcheng_helper_lib::error::ErrorCode::AiUpstream
     );
     assert!(err.message.contains("响应过大"), "实际：{}", err.message);
+}
+
+#[tokio::test]
+async fn growth_modules_request_shapes_and_parsing() {
+    let server = MockServer::start().await;
+    mount_auth(&server).await;
+    mount_catalog(&server).await;
+
+    let mounts: Vec<(&str, &str)> = vec![
+        (
+            "65160245",
+            r#"{"success":true,"message":"[{\"ID\":\"p1\",\"XNXQ\":\"2025-2026 学年第二学期\",\"CREATETIME\":\"2026-06-01 10:00:00\",\"SCORE\":\"4.50\",\"CONTENT\":\"每天早起\"}]"}"#,
+        ),
+        ("08667586", r#"{"success":true}"#),
+        (
+            "90538554",
+            r#"{"success":true,"message":"[{\"ID\":\"a1\",\"XNXQ\":\"2025-2026 学年第二学期\",\"NUM\":2,\"SCORE\":\"8.00\",\"FLAG\":1}]"}"#,
+        ),
+        ("01737731", r#"{"success":true}"#),
+        ("79654066", r#"{"success":true}"#),
+        (
+            "55672714",
+            r#"{"success":true,"message":"[{\"ID\":\"s1\",\"XNXQID\":\"term-1\",\"STUID\":\"stu\",\"XNXQ\":\"2025-2026 学年第二学期\",\"SCORE\":\"67.62\"}]"}"#,
+        ),
+        (
+            "03520278",
+            r#"{"success":true,"message":"[{\"XH\":\"1\",\"NAME\":\"自觉选择\",\"SCORE\":\"10.00\"},{\"XH\":\"2\",\"NAME\":\"制定计划\",\"SCORE\":\"5.50\"}]"}"#,
+        ),
+    ];
+    for (lk, body) in mounts {
+        Mock::given(method("POST"))
+            .and(path("/yangchengjiaoyu/RemoteAnswer.do"))
+            .and(query_param("lk", lk))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/yangchengjiaoyu/uploadHuoDongImg"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(r#"{"success":true,"message":"/files/2026/photo.png"}"#),
+        )
+        .mount(&server)
+        .await;
+
+    let mut client = YangchengClient::with_base("student-session", &server.uri()).unwrap();
+    client.auth().await.unwrap();
+    client.load_student().await.unwrap();
+    client.load_terms().await.unwrap();
+    client.load_categories().await.unwrap();
+
+    let plans = client.growth_plans().await.unwrap();
+    assert_eq!(plans.len(), 1);
+    assert_eq!(plans[0].term_name, "2025-2026 学年第二学期");
+    assert_eq!(plans[0].score, "4.50");
+    assert_eq!(plans[0].content, "每天早起");
+
+    client.growth_create_plan("  每天早起  ").await.unwrap();
+
+    let activities = client.growth_activities().await.unwrap();
+    assert_eq!(activities.len(), 1);
+    assert_eq!(activities[0].count, "2");
+    assert_eq!(activities[0].score, "8.00");
+    assert!(activities[0].flag);
+
+    client
+        .growth_create_activity(&GrowthActivityInput {
+            activity_id: "act12345678".into(),
+            content_html: "<p>参加志愿活动</p>".into(),
+            images: vec!["a.png".into(), "b.jpg".into()],
+        })
+        .await
+        .unwrap();
+
+    let uploaded = client
+        .growth_upload_activity_image("act12345678", "photo.png", "data:image/png;base64,aGVsbG8=")
+        .await
+        .unwrap();
+    assert_eq!(uploaded.name, "photo.png");
+    assert_eq!(
+        uploaded.url,
+        format!("{}/files/2026/photo.png", server.uri())
+    );
+
+    client.growth_submit_self_eval("95").await.unwrap();
+
+    let scores = client.growth_score_records().await.unwrap();
+    assert_eq!(scores.len(), 1);
+    assert_eq!(scores[0].term_id, "term-1");
+    let detail = client.growth_score_detail("term-1").await.unwrap();
+    assert_eq!(detail.term_id, "term-1");
+    assert_eq!(detail.items.len(), 2);
+    assert_eq!(detail.total, "15.50");
+
+    // 校验实际发出的请求体：签名键、字段结构与 XNXQID。
+    let requests = server.received_requests().await.unwrap();
+    let find_body = |lk: &str| -> serde_json::Value {
+        let req = requests
+            .iter()
+            .find(|r| {
+                r.url.path() == "/yangchengjiaoyu/RemoteAnswer.do"
+                    && r.url
+                        .query()
+                        .map(|q| q.contains(&format!("lk={lk}")))
+                        .unwrap_or(false)
+            })
+            .unwrap_or_else(|| panic!("缺少 lk={lk} 请求"));
+        serde_json::from_slice(&req.body).unwrap()
+    };
+    let plan_body = find_body("08667586");
+    assert_eq!(plan_body["CONTENT"], "每天早起");
+    assert_eq!(plan_body["XNXQID"], "2025-2026-2");
+    assert_eq!(plan_body["A"].as_str().unwrap().len(), 32);
+
+    let activity_body = find_body("01737731");
+    assert_eq!(activity_body["z"], "2025-2026-2");
+    assert_eq!(activity_body["INFO"]["XNXQID"], "2025-2026-2");
+    assert_eq!(activity_body["INFO"]["HDXQ"], "<p>参加志愿活动</p>");
+    assert_eq!(activity_body["INFO"]["IMGS"], "a.png,b.jpg");
+    assert_eq!(activity_body["INFO"]["ID"], "act12345678");
+    assert_eq!(activity_body["A"].as_str().unwrap().len(), 32);
+
+    let self_eval_body = find_body("79654066");
+    assert_eq!(self_eval_body["SCORE"], "95");
+    assert_eq!(self_eval_body["XNXQID"], "2025-2026-2");
+
+    let detail_body = find_body("03520278");
+    assert_eq!(detail_body["XNXQID"], "term-1");
+    assert_eq!(detail_body["A"].as_str().unwrap().len(), 32);
+
+    let upload_req = requests
+        .iter()
+        .find(|r| r.url.path() == "/yangchengjiaoyu/uploadHuoDongImg")
+        .expect("缺少图片上传请求");
+    let content_type = upload_req
+        .headers
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(content_type.starts_with("multipart/form-data; boundary="));
+    let upload_text = String::from_utf8_lossy(&upload_req.body).to_string();
+    assert!(upload_text.contains("name=\"XNXQID\"\r\n\r\n2025-2026-2"));
+    assert!(upload_text.contains("name=\"ID\"\r\n\r\nact12345678"));
+    assert!(upload_text.contains("filename=\"photo.png\""));
+    assert!(upload_text.contains("hello"));
 }

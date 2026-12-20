@@ -11,6 +11,12 @@ import type {
   CaptureResult,
   FillRequest,
   GeneratedContent,
+  GrowthActivity,
+  GrowthActivityInput,
+  GrowthPlan,
+  GrowthScoreDetail,
+  GrowthScoreRecord,
+  GrowthUploadedImage,
   LogEvent,
   RecordUpdateInput,
   SessionCheckResult,
@@ -121,4 +127,27 @@ export const ipc = {
   studioBackToConfig: () => invoke<StudioView>("studio_back_to_config"),
   setDemo: (enabled: boolean) => invoke<boolean>("set_demo", { enabled }),
   demoMode: () => invoke<boolean>("demo_mode"),
+
+  // 养成教育线上模块
+  growthListPlans: () => invoke<GrowthPlan[]>("growth_list_plans"),
+  growthCreatePlan: (content: string) =>
+    invoke<void>("growth_create_plan", { content }),
+  growthListActivities: () => invoke<GrowthActivity[]>("growth_list_activities"),
+  growthCreateActivity: (input: GrowthActivityInput) =>
+    invoke<void>("growth_create_activity", { input }),
+  growthUploadActivityImage: (
+    activityId: string,
+    fileName: string,
+    dataBase64: string,
+  ) =>
+    invoke<GrowthUploadedImage>("growth_upload_activity_image", {
+      activity_id: activityId,
+      file_name: fileName,
+      data_base64: dataBase64,
+    }),
+  growthSubmitSelfEval: (score: string) =>
+    invoke<void>("growth_submit_self_eval", { score }),
+  growthListScores: () => invoke<GrowthScoreRecord[]>("growth_list_scores"),
+  growthScoreDetail: (termId: string) =>
+    invoke<GrowthScoreDetail>("growth_score_detail", { term_id: termId }),
 };
