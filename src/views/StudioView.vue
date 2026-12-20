@@ -768,18 +768,6 @@ watch(
           </span>
         </template>
       </div>
-      <button
-        type="button"
-        class="history-entry"
-        title="查看历史填写记录"
-        @click="historyOpen = true"
-      >
-        <History :size="17" :stroke-width="1.7" />
-        <span>历史记录</span>
-        <span class="history-count nums">
-          {{ auth.snapshot?.records.length ?? 0 }}
-        </span>
-      </button>
     </header>
 
     <!-- 登录过期横幅 -->
@@ -982,6 +970,24 @@ watch(
               </button>
             </div>
           </section>
+
+          <button
+            type="button"
+            class="history-card"
+            title="查看历史填写记录"
+            @click="historyOpen = true"
+          >
+            <span class="history-card-icon">
+              <History :size="20" :stroke-width="1.7" />
+            </span>
+            <span class="history-card-text">
+              <span class="serif history-card-title">历史填写记录</span>
+              <span class="history-card-desc">
+                查看本学期已填写的 {{ auth.snapshot?.records.length ?? 0 }} 篇记录
+              </span>
+            </span>
+            <ChevronRight :size="18" :stroke-width="1.7" class="muted-icon" />
+          </button>
         </div>
 
         <!-- 预览卡 -->
@@ -1566,43 +1572,59 @@ watch(
   white-space: nowrap;
 }
 
-.history-entry {
-  display: inline-flex;
+.history-card {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 11px;
-  margin-left: 12px;
+  gap: 12px;
+  width: 100%;
+  padding: 15px 18px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 17px;
   background: var(--surface);
-  color: var(--text-soft);
-  font-size: 13px;
+  box-shadow: var(--card-shadow);
+  text-align: left;
   cursor: pointer;
   flex-shrink: 0;
-  white-space: nowrap;
   transition:
     border-color 160ms ease-out,
-    color 160ms ease-out;
+    transform 160ms ease-out;
 }
 
-.history-entry:hover {
+.history-card:hover {
   border-color: var(--border-strong);
-  color: var(--text);
+  transform: translateY(-1px);
 }
 
-.history-count {
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: 999px;
+.history-card-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 11.5px;
-  font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
+}
+
+.history-card-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.history-card-title {
+  font-family: var(--serif);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.history-card-desc {
+  font-size: 12.5px;
+  color: var(--text-soft);
 }
 
 .stepper {
