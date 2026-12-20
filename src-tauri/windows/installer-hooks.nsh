@@ -1,8 +1,9 @@
 ; NSIS 安装钩子（tauri.conf.json → bundle.windows.nsis.installerHooks）。
 ;
-; 迁移：productName 由 "qlit-yangcheng-helper" 改为中文名后，NSIS 的卸载注册表键
-; (Uninstall\${PRODUCTNAME}) 与默认安装目录随之改变，新安装包认不出旧版，会并存两份
-; （两个开始菜单图标、单实例互相抢占）。安装前静默卸载旧英文名版本：
+; 迁移：正式发布的 v2.0.0 起 productName 为中文名，同名版本之间 NSIS 照常覆盖升级。
+; 早于此的测试包用的是 "qlit-yangcheng-helper"，NSIS 卸载注册表键 (Uninstall\${PRODUCTNAME})
+; 与默认安装目录不同，新安装包认不出它，会并存两份（两个开始菜单图标、单实例互相抢占）。
+; 机器上存在该英文名安装时，安装前静默卸载它（不存在则什么都不做）：
 ; - 不传 /DELETEAPPDATA：Tauri 卸载器在该参数缺省时保留应用数据（数据目录按 identifier，未变）；
 ; - 不传 /UPDATE：旧的开始菜单/桌面快捷方式一并清掉；
 ; - 只处理当前用户安装（HKCU）：旧版 installMode 为 currentUser；整机安装需要提权，这里不碰。

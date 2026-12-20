@@ -48,7 +48,7 @@
     "windows": {
       "wix": {
         "language": "zh-CN",
-        "upgradeCode": "F9855C6E-0CEA-57B0-B21E-B4010C84CE51"
+        "upgradeCode": "150AF3D4-17DA-5C74-88AB-7AF8009F1147"
       },
       "nsis": {
         "installMode": "currentUser",
