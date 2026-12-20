@@ -3,7 +3,10 @@
 use tauri::{AppHandle, State};
 
 use crate::campus;
-use crate::dto::{FillRequest, RecordUpdateInput, StartFillResult, TaskEvent, TaskKind};
+use crate::campus::client::parse_record_detail;
+use crate::dto::{
+    CampusRecord, FillRequest, RecordUpdateInput, StartFillResult, TaskEvent, TaskKind,
+};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::records::plan::{estimate_total, validate_options};
 use crate::records::service::{run_fill, FillContext};
@@ -148,4 +151,43 @@ pub async fn save_record(state: State<'_, AppState>, input: RecordUpdateInput) -
     }
     tracing::info!(target: "records", "记录 {} 已更新", input.record_id);
     Ok(())
+}
+
+/// 历史填写记录详情：列表未带正文时按记录 ID 拉取详情（lk=68991300）。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn record_detail(
+    state: State<'_, AppState>,
+    record_id: String,
+) -> AppResult<CampusRecord> {
+    let id = record_id.trim();
+    if id.is_empty()
+        || id.chars().count() > 128
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(AppError::validation("record_id", "记录 ID 格式异常"));
+    }
+    let session = state.auth.session()?;
+    let client = match campus::authenticate_basic(&session).await {
+        Ok(client) => client,
+        Err(err) => return Err(record_auth_error(&state, err)),
+    };
+    let value = match client.get_record_detail(id).await {
+        Ok(value) => value,
+        Err(err) => return Err(record_auth_error(&state, err)),
+    };
+    Ok(parse_record_detail(id, &value))
+}
+
+fn record_auth_error(state: &AppState, err: AppError) -> AppError {
+    let mapped = if err.code == ErrorCode::CampusRejected
+        && crate::studio::service::is_auth_error(&err.message)
+    {
+        AppError::auth_expired().with_detail(err.message)
+    } else {
+        err
+    };
+    state.auth.clear_if_expired(&mapped);
+    mapped
 }

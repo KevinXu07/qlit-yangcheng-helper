@@ -695,6 +695,37 @@ pub fn parse_record(value: &Value) -> Option<CampusRecord> {
     })
 }
 
+/// 把记录详情响应解析为 `CampusRecord`：优先按列表结构解析，缺日期/类别时回退到详情字段。
+pub fn parse_record_detail(record_id: &str, value: &Value) -> CampusRecord {
+    let mut rec = parse_record(value).unwrap_or(CampusRecord {
+        id: record_id.to_string(),
+        rq: String::new(),
+        category: String::new(),
+        xwjl: String::new(),
+        zjfs: String::new(),
+    });
+    if rec.id.is_empty() {
+        rec.id = record_id.to_string();
+    }
+    if rec.rq.is_empty() {
+        let rq = value_string(value.get("RQ"));
+        let date: String = rq.chars().take(10).collect();
+        if date.chars().count() == 10 && date.chars().all(|c| c.is_ascii_digit() || c == '-') {
+            rec.rq = date;
+        }
+    }
+    if rec.category.is_empty() {
+        rec.category = value_string(value.get("HXG"));
+    }
+    if rec.xwjl.is_empty() {
+        rec.xwjl = value_string(value.get("XWJL"));
+    }
+    if rec.zjfs.is_empty() {
+        rec.zjfs = value_string(value.get("ZJFS"));
+    }
+    rec
+}
+
 /// 业务拒绝原因是否等价于“已存在/重复提交”。用于把重复提交标记为跳过而非失败。
 pub fn looks_like_duplicate(reason: &str) -> bool {
     let normalized = reason.replace(' ', "");
@@ -777,6 +808,28 @@ mod tests {
         // 每个汉字占 3 字节；旧实现 rq[..10] 会在字符边界内切片并 panic。
         assert!(parse_record(&json!({"ID": "1", "RQ": "一二三四五六七八"})).is_none());
         assert!(parse_record(&json!({"ID": "1", "RQ": "2026/06/01 00:00"})).is_none());
+    }
+
+    #[test]
+    fn parse_record_detail_fills_missing_fields() {
+        let full = parse_record_detail(
+            "r1",
+            &json!({"ID": "r1", "RQ": "2026-12-01 00:00:00", "HXG": "勤奋学习", "XWJL": "正文", "ZJFS": "反思"}),
+        );
+        assert_eq!(full.id, "r1");
+        assert_eq!(full.rq, "2026-12-01");
+        assert_eq!(full.category, "勤奋学习");
+        assert_eq!(full.xwjl, "正文");
+
+        // 详情缺 RQ 时仍保留 id 并读取正文
+        let partial = parse_record_detail(
+            "fallback-id",
+            &json!({"XWJL": "只有正文", "ZJFS": "只有反思"}),
+        );
+        assert_eq!(partial.id, "fallback-id");
+        assert_eq!(partial.rq, "");
+        assert_eq!(partial.xwjl, "只有正文");
+        assert_eq!(partial.zjfs, "只有反思");
     }
 
     #[test]

@@ -142,6 +142,7 @@ pub fn run() {
             commands::records::list_tasks,
             commands::records::resolve_fill_preview,
             commands::records::save_record,
+            commands::records::record_detail,
             commands::logs::get_logs,
             commands::logs::clear_logs,
             commands::logs::export_logs,

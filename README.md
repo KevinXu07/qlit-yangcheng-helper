@@ -13,6 +13,7 @@
 - 记录：日期范围、类别轮转/固定/子集、跳过周末、排除日期、覆盖已有记录
 - 素材：逐日或共享的真实活动素材；AI 只润色，不虚构
 - 预览：提交前逐条确认，可编辑文本；可随时停止任务
+- 历史：工作台查看本学期已填记录，支持关键字/类别筛选、展开正文与复制
 - AI：OpenAI Chat Completions / Responses / 兼容服务，自定义 Base、模型、Key、提示词、字数
 - 日志：tracing 统一后端，内存 2000 条 + 每日文件 + 导出，自动脱敏
 - 更新：Tauri Updater（签名验证），支持自定义更新地址、进度与失败提示
@@ -68,7 +69,7 @@ cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings &
 | --- | --- |
 | `cargo fmt --check` | 通过 |
 | `cargo clippy --all-targets -D warnings` | 通过 |
-| Rust 单元测试 | 160 项通过 |
+| Rust 单元测试 | 161 项通过 |
 | Rust 集成测试（wiremock） | 12 项通过 |
 | 前端 `vue-tsc --noEmit` | 通过 |
 | 前端 Vitest | 7 项通过 |

@@ -19,6 +19,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  History,
   ChevronRight,
   CircleAlert,
   ClipboardCheck,
@@ -37,6 +38,7 @@ import {
 
 import Segmented from "../components/Segmented.vue";
 import StudioEntryCard from "../components/StudioEntryCard.vue";
+import StudioHistoryModal from "../components/StudioHistoryModal.vue";
 import { errorText } from "../api/ipc";
 import { useAppStore } from "../stores/app";
 import { useAuthStore } from "../stores/auth";
@@ -82,6 +84,14 @@ function cloneInputs<T>(value: T): T {
 const view = computed(() => studio.view);
 const stage = computed(() => view.value?.stage ?? "config");
 const isDark = computed(() => app.resolvedTheme === "dark");
+const historyOpen = ref(false);
+
+// 提交完成后刷新快照，让头部历史记录数量与最新已填日期同步。
+watch(stage, (next, previous) => {
+  if (next === "done" && previous && previous !== "done") {
+    void auth.loadSnapshot().catch(() => undefined);
+  }
+});
 
 /* ---------- 本地输入镜像 ---------- */
 const localInputs = ref<StudioInputs | null>(null);
@@ -758,6 +768,18 @@ watch(
           </span>
         </template>
       </div>
+      <button
+        type="button"
+        class="history-entry"
+        title="查看历史填写记录"
+        @click="historyOpen = true"
+      >
+        <History :size="17" :stroke-width="1.7" />
+        <span>历史记录</span>
+        <span class="history-count nums">
+          {{ auth.snapshot?.records.length ?? 0 }}
+        </span>
+      </button>
     </header>
 
     <!-- 登录过期横幅 -->
@@ -1512,6 +1534,8 @@ watch(
         </div>
       </template>
     </n-modal>
+
+    <StudioHistoryModal v-model:show="historyOpen" />
   </div>
 </template>
 
@@ -1540,6 +1564,45 @@ watch(
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;
+}
+
+.history-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 11px;
+  margin-left: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text-soft);
+  font-size: 13px;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition:
+    border-color 160ms ease-out,
+    color 160ms ease-out;
+}
+
+.history-entry:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.history-count {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .stepper {

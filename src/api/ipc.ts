@@ -7,6 +7,7 @@ import type {
   ApiError,
   AppSettings,
   BootstrapInfo,
+  CampusRecord,
   CampusSnapshot,
   CaptureResult,
   FillRequest,
@@ -94,6 +95,8 @@ export const ipc = {
     }),
   saveRecord: (input: RecordUpdateInput) =>
     invoke<void>("save_record", { input }),
+  recordDetail: (recordId: string) =>
+    invoke<CampusRecord>("record_detail", { record_id: recordId }),
 
   getLogs: (limit?: number) => invoke<LogEvent[]>("get_logs", { limit }),
   clearLogs: () => invoke<void>("clear_logs"),
