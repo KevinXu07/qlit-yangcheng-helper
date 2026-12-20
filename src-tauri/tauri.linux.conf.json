@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "qlit-yangcheng-helper",
+  "bundle": {
+    "linux": {
+      "deb": {
+        "desktopTemplate": "./linux/qlit.desktop"
+      },
+      "rpm": {
+        "desktopTemplate": "./linux/qlit.desktop"
+      }
+    }
+  }
+}
