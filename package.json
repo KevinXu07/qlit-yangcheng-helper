@@ -1,6 +1,6 @@
 {
   "name": "qlit-yangcheng-helper",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "QLIT 养成教育助手 — Tauri 2 + Vue 3 unified desktop app (Windows / macOS / Linux)",
   "private": true,
   "type": "module",
