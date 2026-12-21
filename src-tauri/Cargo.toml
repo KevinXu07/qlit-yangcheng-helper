@@ -1,6 +1,6 @@
 [package]
 name = "qlit-yangcheng-helper"
-version = "2.0.0"
+version = "2.0.1"
 description = "QLIT 养成教育助手 — unified Tauri desktop app"
 authors = ["KevinXu07"]
 license = "GPL-3.0-only"
