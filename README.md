@@ -8,7 +8,7 @@
 
 ## 功能
 
-- 账号：自动抓取（Windows/macOS，本地代理仅解密学校域名）或手动导入本人 `JSESSIONID`，校验后保存到系统安全存储
+- 账号：自动抓取（Windows/macOS/Linux，本地代理仅解密学校域名）或手动导入本人 `JSESSIONID`，校验后保存到系统安全存储。Linux 需要 GNOME 或 KDE Plasma 系统代理，以及 `certutil`（`libnss3-tools`）
 - 学期：读取学生、当前学期、好习惯类别与已填记录
 - 记录：日期范围、类别轮转/固定/子集、跳过周末、排除日期、覆盖已有记录
 - 素材：逐日或共享的真实活动素材；AI 只润色，不虚构
@@ -53,7 +53,7 @@ v2.0.1 发布包只有链接器签名、资源未封印。同样加上隔离属�
 | Node.js | ≥ 20 |
 | pnpm | 9.15.4（通过 corepack） |
 | Rust | stable ≥ 1.88 |
-| 系统依赖 | Windows：WebView2（Win10/11 自带）；macOS：Xcode CLT；Linux：`libwebkit2gtk-4.1-dev` 等 |
+| 系统依赖 | Windows：WebView2（Win10/11 自带）；macOS：Xcode CLT；Linux：`libwebkit2gtk-4.1-dev` 等；Linux 自动抓取另需 `libnss3-tools`，以及 GNOME `gsettings` 或 KDE `kwriteconfig` |
 
 ```bash
 corepack enable
@@ -135,7 +135,7 @@ scripts/             图标生成
   AI 协议与解析、取消/超时、重复提交识别、日志脱敏、设置读写、前端工具。
 - 已实现但需真实环境验证：真实账号提交、系统钥匙串持久化、AI 服务连通性、
   更新下载安装、窗口 UI 交互。
-- 未验证：macOS/Linux下自动抓取的真实微信登录流程；OTA 正式发布（需要维护者生成
+- 未验证：macOS 与 Linux 下自动抓取的真实微信登录流程；OTA 正式发布（需要维护者生成
   minisign 密钥并配置 CI Secret，见 [docs/OTA_UPDATES.md](docs/OTA_UPDATES.md)）。
 - 未验证平台：macOS、Linux 需在对应机器构建与运行。
 

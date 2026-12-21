@@ -213,7 +213,7 @@ async fn execute(
 
     let ca = load_or_generate(&ctx.data_dir)?;
     platform_capture::install_capture_ca(&ca.pem_path)?;
-    tracing::info!(target: "capture", "抓取 CA 已安装到当前用户信任库");
+    tracing::info!(target: "capture", "抓取 CA 已安装到当前平台信任库");
 
     let snapshot = match platform_capture::snapshot() {
         Ok(snapshot) => snapshot,

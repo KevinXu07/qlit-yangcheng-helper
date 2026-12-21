@@ -106,7 +106,7 @@
 ## 阻塞项
 
 1. **自动抓取真实环境验证**：Windows 已于 2026-12-15 端到端验证通过；
-   macOS 尚未实测，Linux 不支持，继续手动导入。
+   macOS 尚未实测。Linux 已实现 GNOME/KDE 代理与 NSS 证书路径，真实微信登录仍需实机确认。
 2. **真实账号验证**：自动化测试全部使用 mock；真实提交需用户自行验证一次。
 3. **更新签名**：需要维护者生成 minisign 密钥对，替换
    `commands/update.rs` 与 `tauri.conf.json` 中的公钥，并配置 CI Secret。

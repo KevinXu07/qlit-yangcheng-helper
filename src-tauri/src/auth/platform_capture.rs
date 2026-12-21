@@ -1,16 +1,16 @@
 //! 自动抓取的平台集成：CA 信任安装/移除、系统代理与 WebView2 环境变量
 //! 的快照、应用与恢复。
 //!
-//! 只支持 Windows 与 macOS；Linux 返回明确错误（请手动导入）。
+//! 支持 Windows、macOS 与 Linux（GNOME / KDE Plasma）。
 //! 所有修改前都会把原值写入快照文件，结束/取消/异常时按快照恢复。
 
 use std::path::{Path, PathBuf};
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use crate::error::ErrorCode;
 use crate::error::{AppError, AppResult};
 
@@ -46,6 +46,41 @@ pub struct MacSnapshot {
     pub secure: Option<MacProxyInfo>,
 }
 
+/// GNOME `org.gnome.system.proxy*` 原始值，恢复时按原文写回。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GnomeProxySnapshot {
+    pub mode: String,
+    pub use_same_proxy: String,
+    pub http_host: String,
+    pub http_port: String,
+    pub https_host: String,
+    pub https_port: String,
+    pub ignore_hosts: String,
+    pub socks_host: String,
+    pub socks_port: String,
+}
+
+/// KDE `kioslaverc` `[Proxy Settings]` 原始值。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KdeProxySnapshot {
+    pub config_tool: String,
+    pub proxy_type: String,
+    pub http_proxy: String,
+    pub https_proxy: String,
+    pub ftp_proxy: String,
+    pub socks_proxy: String,
+    pub no_proxy_for: String,
+    pub proxy_config_script: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinuxSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gnome: Option<GnomeProxySnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kde: Option<KdeProxySnapshot>,
+}
+
 /// 一次抓取期间的平台设置快照（落盘用于崩溃恢复）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlatformSnapshot {
@@ -55,16 +90,17 @@ pub struct PlatformSnapshot {
     pub webview2_env: Option<RegValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macos: Option<MacSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linux: Option<LinuxSnapshot>,
 }
 
 pub fn supported() -> bool {
-    cfg!(target_os = "windows") || cfg!(target_os = "macos")
+    cfg!(target_os = "windows") || cfg!(target_os = "macos") || cfg!(target_os = "linux")
 }
 
 /// 系统命令统一走无窗口启动（父进程是 GUI 时，子控制台进程默认会闪烁）。
-/// 仅 Windows/macOS 平台集成使用；Linux 无命令调用点，整函数门控避免死代码警告。
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-fn command(program: &str) -> Command {
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+pub(crate) fn command(program: &str) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -79,8 +115,8 @@ fn command(program: &str) -> Command {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-fn check_status(output: &std::process::Output, what: &str) -> AppResult<()> {
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+pub(crate) fn check_status(output: &std::process::Output, what: &str) -> AppResult<()> {
     if output.status.success() {
         return Ok(());
     }
@@ -225,6 +261,7 @@ pub fn windows_snapshot() -> PlatformSnapshot {
             }),
         ),
         macos: None,
+        linux: None,
     }
 }
 
@@ -375,7 +412,12 @@ pub fn readback_summary() -> String {
     )
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub fn readback_summary() -> String {
+    crate::auth::linux_capture::readback_summary()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn readback_summary() -> String {
     String::new()
 }
@@ -630,6 +672,7 @@ pub fn macos_snapshot() -> AppResult<PlatformSnapshot> {
             secure: Some(mac_proxy_info(&service, true)?),
             service,
         }),
+        linux: None,
     })
 }
 
@@ -791,7 +834,11 @@ pub fn snapshot() -> AppResult<PlatformSnapshot> {
     {
         macos_snapshot()
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::auth::linux_capture::snapshot()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         Err(AppError::blocked(
             "自动抓取",
@@ -810,7 +857,11 @@ pub fn apply_proxy(snapshot: &PlatformSnapshot, port: u16) -> AppResult<()> {
     {
         macos_apply(snapshot, port)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::auth::linux_capture::apply_proxy(snapshot, port)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = (snapshot, port);
         Err(AppError::blocked("自动抓取", "当前平台暂不支持"))
@@ -827,7 +878,11 @@ pub fn restore(snapshot: &PlatformSnapshot) -> AppResult<()> {
     {
         macos_restore(snapshot)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::auth::linux_capture::restore(snapshot)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = snapshot;
         Ok(())
@@ -860,6 +915,11 @@ pub fn original_proxy_url(snapshot: &PlatformSnapshot) -> Option<String> {
                     return Some(format!("http://{}:{}", server, port));
                 }
             }
+        }
+    }
+    if let Some(linux) = &snapshot.linux {
+        if let Some(url) = crate::auth::linux_capture::original_proxy_url(linux) {
+            return Some(url);
         }
     }
     None
@@ -911,7 +971,11 @@ pub fn install_capture_ca(pem_path: &Path) -> AppResult<()> {
     {
         install_ca(pem_path)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::auth::linux_capture::install_ca(pem_path)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = pem_path;
         Err(AppError::blocked("自动抓取", "当前平台暂不支持"))
@@ -928,7 +992,11 @@ pub fn remove_capture_ca() -> AppResult<()> {
     {
         remove_ca()
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::auth::linux_capture::remove_ca()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         Ok(())
     }
