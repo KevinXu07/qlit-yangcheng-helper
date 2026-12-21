@@ -8,7 +8,9 @@
 1. 用户在账号页确认后，应用生成一个本地 CA（`QLIT Capture CA`），
    私钥保存在应用数据目录 `mitm/ca.key.pem`（Unix 下 0600）。
 2. 把 CA 安装到当前用户信任库（Windows：`certutil -addstore Root`；
-   macOS：`security add-trusted-cert` 到登录钥匙串）。
+   macOS：先解析 `security login-keychain` 返回的带引号路径，再
+   `security add-trusted-cert -r trustRoot` 写入登录钥匙串的用户信任设置。
+   系统可能弹出确认框）。
 3. 快照当前系统代理（及 Windows 的 WebView2 环境变量），
    写入恢复快照 `capture-state.json`，再把系统代理设为 `127.0.0.1:<随机端口>`，
    Windows 同时给 WebView2 加 `--proxy-server` 参数。
@@ -61,4 +63,5 @@
 
 代理核心（CONNECT 直通、qlit 域名解密转发、Cookie 捕获与校验门控）有
 自动化测试；Windows 已于 2026-12-15 在真实微信登录环境端到端验证通过
-（h2 解密 + 重定向透传 + 链式原代理）。macOS 路径尚未实测。
+（h2 解密 + 重定向透传 + 链式原代理）。macOS 钥匙串路径解析已在本机复现并修正；
+真实微信登录抓取仍需用本人账号再走一遍。

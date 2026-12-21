@@ -90,6 +90,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: 构建（不产出签名更新工件）
         run: pnpm tauri build
+      - name: 校验 macOS 应用包封印
+        if: matrix.os == 'macos-latest'
+        run: |
+          APP=$(find src-tauri/target/release/bundle/macos -maxdepth 1 -name '*.app' | head -n 1)
+          test -n "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv --verbose=2 "$APP" 2>&1 | grep -q 'Sealed Resources version='
       - uses: actions/upload-artifact@v4
         with:
           name: qlit-${{ matrix.os }}

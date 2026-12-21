@@ -12,7 +12,7 @@
 | 功能 | 旧 win | 旧 mac | V2 状态 | 平台差异 | 证据 |
 | --- | --- | --- | --- | --- | --- |
 | session 有效性探活 | ✔ | ✔ | **验证** | 无 | `campus/session.rs` 9 项单元测试；mock 集成测试 |
-| 自动抓取（本地代理/根证书/系统代理） | ✔ | ✔ | **验证** | 仅 Windows/macOS；只解密 pass.qlit.edu.cn，其余直通；结束后恢复并移除证书 | `auth/capture.rs`、`auth/proxy.rs`、`auth/platform_capture.rs`；隧道 mock 测试通过 |
+| 自动抓取（本地代理/根证书/系统代理） | ✔ | ✔ | **验证** | 仅 Windows/macOS；只解密 pass.qlit.edu.cn，其余直通；结束后恢复并移除证书。macOS 需剥掉 `security login-keychain` 输出中的引号后再写登录钥匙串 | `auth/capture.rs`、`auth/proxy.rs`、`auth/platform_capture.rs`；隧道 mock 测试 + 钥匙串路径解析单测 |
 | 手动粘贴 JSESSIONID | ✘ | ✔ | **实现** | 无 | `AuthService::import_session` + 账号页 |
 | Cookie 格式归一化 | ✘ | ✔ | **验证** | 无 | `normalize_session_input` 单元测试 |
 | 导入前强制校验 | ✘ | 部分 | **实现** | 无 | 只有校验通过才写入安全存储 |
@@ -110,7 +110,7 @@
 | --- | --- | --- | --- | --- |
 | Windows | x86_64 | **通过**（Release + MSI/NSIS，NSIS 约 5.1 MiB） | **冒烟通过**（演示模式全流程 + 深浅截图） | 主开发平台 |
 | Windows | ARM64 | 未构建 | 未验证 | CI 矩阵预留 |
-| macOS | ARM64 | 未构建 | 未验证 | 需要 macOS 机器 |
+| macOS | ARM64 | 可构建 | 部分验证 | ad-hoc 封印与 Gatekeeper“已损坏”已在 macOS 26 复现；完整 Developer ID 公证仍未配置 |
 | macOS | x86_64 | 未构建 | 未验证 | 同上 |
 | Linux | x86_64 / ARM64 | 未构建 | 未验证 | CI 预留；依赖 WebKitGTK |
 
