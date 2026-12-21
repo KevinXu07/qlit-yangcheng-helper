@@ -6,11 +6,13 @@
 use std::sync::atomic::Ordering;
 
 use tauri::State;
+use tokio_util::sync::CancellationToken;
 
+use crate::ai::plan::{fill_result, generate_plan_draft, hydrate_record_details, PlanPromptInput};
 use crate::campus::{self, client::YangchengClient};
 use crate::dto::{
-    GrowthActivity, GrowthActivityInput, GrowthContext, GrowthPlan, GrowthScoreDetail,
-    GrowthScoreRecord, GrowthUploadedImage,
+    AiConfig, GrowthActivity, GrowthActivityInput, GrowthContext, GrowthPlan, GrowthPlanFillResult,
+    GrowthScoreDetail, GrowthScoreRecord, GrowthUploadedImage,
 };
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::state::AppState;
@@ -94,6 +96,75 @@ pub async fn growth_create_plan(state: State<'_, AppState>, content: String) -> 
         .map_err(|err| normalize_error(state, err))?;
     tracing::info!(target: "growth", "制定计划已提交");
     Ok(())
+}
+
+/// 根据当前学期自选好习惯与已填行为记录生成计划草稿，不提交。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn growth_fill_plan(
+    state: State<'_, AppState>,
+    draft: Option<String>,
+) -> AppResult<GrowthPlanFillResult> {
+    let state = state.inner();
+    if let Some(err) = demo_blocked(state) {
+        return Err(err);
+    }
+    let settings = state.settings_snapshot();
+    let key = state.vault.ai_key().unwrap_or_default();
+    let ai = AiConfig::from_settings(&settings, &key);
+    if !ai.enabled() {
+        return Err(AppError::ai(
+            ErrorCode::AiNotConfigured,
+            "请先在设置中配置 AI 接口、模型和 Key",
+        ));
+    }
+    ai.validate()?;
+
+    let session = state.auth.session()?;
+    let client = match campus::authenticate(&session).await {
+        Ok(client) => client,
+        Err(err) => return Err(normalize_error(state, err)),
+    };
+    if client
+        .categories
+        .iter()
+        .all(|habit| habit.trim().is_empty())
+    {
+        return Err(AppError::ai(
+            ErrorCode::AiNoMaterial,
+            "未获取到自选好习惯，无法填写计划",
+        ));
+    }
+
+    let mut records = client
+        .get_records()
+        .await
+        .map_err(|err| normalize_error(state, err))?;
+    let mut warnings = hydrate_record_details(&client, &mut records).await;
+    let habits = client.categories.clone();
+    let record_count = records.len();
+    let draft_text = draft.unwrap_or_default();
+    let token = CancellationToken::new();
+    let (content, gen_warnings) = generate_plan_draft(
+        &ai,
+        PlanPromptInput {
+            term_name: &client.xn_name,
+            habits: &habits,
+            records: &records,
+            total_records: record_count,
+            style: &ai.style,
+            draft: &draft_text,
+        },
+        &token,
+    )
+    .await?;
+    warnings.extend(gen_warnings);
+    tracing::info!(
+        target: "growth",
+        "计划草稿已生成（好习惯 {} 项，行为记录 {} 条）",
+        habits.len(),
+        record_count
+    );
+    Ok(fill_result(content, &habits, record_count, warnings))
 }
 
 #[tauri::command]

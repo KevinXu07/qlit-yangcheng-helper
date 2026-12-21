@@ -125,6 +125,7 @@ pub fn run() {
             commands::growth::growth_context,
             commands::growth::growth_list_plans,
             commands::growth::growth_create_plan,
+            commands::growth::growth_fill_plan,
             commands::growth::growth_list_activities,
             commands::growth::growth_create_activity,
             commands::growth::growth_upload_activity_image,

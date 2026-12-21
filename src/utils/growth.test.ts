@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   countPlansWithContent,
   growthDatePart,
+  planFillContextHint,
   isBlankActivityHtml,
   isSessionLostCode,
   isUncertainWriteCode,
@@ -46,6 +47,45 @@ describe("growth helpers", () => {
     expect(isUncertainWriteCode("TIMEOUT")).toBe(true);
     expect(isUncertainWriteCode("NETWORK")).toBe(true);
     expect(isUncertainWriteCode("CAMPUS_REJECTED")).toBe(false);
+  });
+
+  it("describes plan-fill context for loading, habits, and records", () => {
+    expect(
+      planFillContextHint({
+        loading: true,
+        habits: ["阅读经典"],
+        recordCount: 3,
+      }),
+    ).toBe("正在读取自选好习惯与行为记录…");
+    expect(
+      planFillContextHint({
+        loading: false,
+        habits: ["阅读经典", " 体育锻炼 "],
+        recordCount: 0,
+      }),
+    ).toBe("基于自选好习惯：阅读经典、体育锻炼");
+    expect(
+      planFillContextHint({
+        loading: false,
+        habits: ["阅读经典"],
+        recordCount: 12,
+      }),
+    ).toBe("基于自选好习惯 + 12 条行为记录");
+    expect(
+      planFillContextHint({
+        loading: false,
+        habits: [],
+        recordCount: 0,
+      }),
+    ).toBe("未获取到自选好习惯");
+    expect(
+      planFillContextHint({
+        loading: false,
+        error: "校园数据加载失败",
+        habits: ["阅读经典"],
+        recordCount: 1,
+      }),
+    ).toBe("校园数据加载失败");
   });
 
   it("counts plans with identical trimmed content", () => {

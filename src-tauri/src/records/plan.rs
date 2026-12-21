@@ -114,7 +114,7 @@ pub fn estimate_total(options: &FillOptions) -> AppResult<u32> {
     while cursor <= end {
         let rq = cursor.format("%Y-%m-%d").to_string();
         let is_weekend = matches!(cursor.weekday(), Weekday::Sat | Weekday::Sun);
-        if !(options.skip_weekend && is_weekend) && !excluded.contains(&rq) {
+        if !(excluded.contains(&rq) || options.skip_weekend && is_weekend) {
             count += 1;
         }
         cursor += chrono::Duration::days(1);

@@ -372,6 +372,15 @@ export interface GrowthPlan {
   content: string;
 }
 
+/** AI 填写计划的草稿；只回填输入框，不提交。 */
+export interface GrowthPlanFillResult {
+  content: string;
+  source: "habits" | "habits_and_records" | string;
+  habit_count: number;
+  record_count: number;
+  warnings: string[];
+}
+
 export interface GrowthActivity {
   id: string;
   term_name: string;

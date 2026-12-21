@@ -18,7 +18,7 @@ use crate::error::{AppError, AppResult};
 /// 活动图片上限 10 MiB（解码后字节数）。
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// 计划正文上限，与线上表单 maxlength=500 一致。
-const MAX_PLAN_CHARS: usize = 500;
+pub const MAX_PLAN_CHARS: usize = 500;
 /// 活动 HTML 上限（防异常大载荷，正常使用远达不到）。
 const MAX_ACTIVITY_HTML_CHARS: usize = 200_000;
 /// 单次活动图片数量上限。

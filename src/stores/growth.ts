@@ -8,6 +8,7 @@ import type {
   GrowthActivityInput,
   GrowthContext,
   GrowthPlan,
+  GrowthPlanFillResult,
   GrowthScoreDetail,
   GrowthScoreRecord,
   GrowthUploadedImage,
@@ -57,6 +58,9 @@ export const useGrowthStore = defineStore("growth", () => {
   const plansLoading = ref(false);
   const plansError = ref("");
   const planSaving = ref(false);
+  const planFilling = ref(false);
+  /** AI 填写请求序号：reset 或新请求会使旧结果失效。 */
+  let planFillSeq = 0;
 
   // 养成活动
   const activities = ref<GrowthActivity[]>([]);
@@ -181,6 +185,28 @@ export const useGrowthStore = defineStore("growth", () => {
     } finally {
       // 只由本次写入自己清除，reset() 不动，防止重置后重新允许重复提交。
       planSaving.value = false;
+    }
+  }
+
+  /**
+   * 生成计划草稿。返回 null 表示结果已过期（账号切换或更新的填写请求）。
+   * 不在这里改输入框，由面板决定是否写入。
+   */
+  async function fillPlan(draft: string): Promise<GrowthPlanFillResult | null> {
+    if (demo.value) throw DEMO_WRITE_BLOCKED;
+    const gen = generation;
+    const seq = ++planFillSeq;
+    planFilling.value = true;
+    try {
+      const result = await ipc.growthFillPlan(draft);
+      if (gen !== generation || seq !== planFillSeq) return null;
+      return result;
+    } catch (error) {
+      if (gen !== generation || seq !== planFillSeq) return null;
+      noteError(error);
+      throw error;
+    } finally {
+      if (seq === planFillSeq) planFilling.value = false;
     }
   }
 
@@ -345,6 +371,8 @@ export const useGrowthStore = defineStore("growth", () => {
   function reset(): void {
     generation += 1;
     detailSeq += 1;
+    planFillSeq += 1;
+    planFilling.value = false;
     context.value = null;
     contextLoading.value = false;
     contextError.value = "";
@@ -377,6 +405,7 @@ export const useGrowthStore = defineStore("growth", () => {
     plansLoading,
     plansError,
     planSaving,
+    planFilling,
     activities,
     activitiesLoaded,
     activitiesLoading,
@@ -395,6 +424,7 @@ export const useGrowthStore = defineStore("growth", () => {
     loadContext,
     loadPlans,
     createPlan,
+    fillPlan,
     loadActivities,
     createActivity,
     uploadActivityImage,

@@ -16,6 +16,7 @@ import type {
   GrowthActivityInput,
   GrowthContext,
   GrowthPlan,
+  GrowthPlanFillResult,
   GrowthScoreDetail,
   GrowthScoreRecord,
   GrowthUploadedImage,
@@ -137,6 +138,8 @@ export const ipc = {
   growthListPlans: () => invoke<GrowthPlan[]>("growth_list_plans"),
   growthCreatePlan: (content: string) =>
     invoke<void>("growth_create_plan", { content }),
+  growthFillPlan: (draft?: string) =>
+    invoke<GrowthPlanFillResult>("growth_fill_plan", { draft: draft ?? "" }),
   growthListActivities: () => invoke<GrowthActivity[]>("growth_list_activities"),
   growthCreateActivity: (input: GrowthActivityInput) =>
     invoke<void>("growth_create_activity", { input }),
