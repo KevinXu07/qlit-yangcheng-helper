@@ -1013,20 +1013,25 @@ mod tests {
     #[test]
     fn nss_and_system_ca_command_builders() {
         let db = nss_db_dir(std::path::Path::new("/home/demo"));
-        assert_eq!(db, std::path::PathBuf::from("/home/demo/.pki/nssdb"));
+        assert_eq!(
+            db,
+            std::path::Path::new("/home/demo")
+                .join(".pki")
+                .join("nssdb")
+        );
         let pem = std::path::Path::new("/tmp/ca.pem");
         assert_eq!(
             nss_add_args(&db, pem),
             vec![
-                "-A",
-                "-d",
-                "sql:/home/demo/.pki/nssdb",
-                "-n",
-                "QLIT Capture CA",
-                "-t",
-                "C,,",
-                "-i",
-                "/tmp/ca.pem"
+                "-A".into(),
+                "-d".into(),
+                format!("sql:{}", db.display()),
+                "-n".into(),
+                "QLIT Capture CA".into(),
+                "-t".into(),
+                "C,,".into(),
+                "-i".into(),
+                pem.display().to_string(),
             ]
         );
         assert!(nss_init_args(&db).contains(&"--empty-password".into()));
