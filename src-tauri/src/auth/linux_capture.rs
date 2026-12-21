@@ -3,7 +3,7 @@
 //! 解析函数在所有平台编译，便于单测；真正改系统设置的路径仅 Linux 启用。
 
 use crate::auth::platform_capture::{KdeProxySnapshot, LinuxSnapshot};
-use crate::error::{AppError, AppResult};
+use crate::error::AppError;
 
 pub const NSS_NICKNAME: &str = crate::auth::platform_capture::CA_CN;
 pub const SYSTEM_CA_FILENAME: &str = "qlit-capture-ca.crt";
@@ -327,7 +327,7 @@ mod runtime {
     use crate::auth::platform_capture::{
         check_status, command, GnomeProxySnapshot, PlatformSnapshot,
     };
-    use crate::error::ErrorCode;
+    use crate::error::{AppResult, ErrorCode};
 
     pub fn snapshot() -> AppResult<PlatformSnapshot> {
         let gnome = if gnome_available() {
