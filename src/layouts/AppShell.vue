@@ -197,6 +197,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
     <header
       class="topbar"
       :class="{ mac: isMac }"
+      data-tauri-drag-region
       @mousedown="startDrag"
       @dblclick="onTopbarDblClick"
     >

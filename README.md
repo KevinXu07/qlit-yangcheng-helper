@@ -33,6 +33,19 @@
 
 自动抓取的边界、恢复机制与未验证项见 [docs/AUTH_MIGRATION.md](docs/AUTH_MIGRATION.md)。
 
+## macOS 安装说明
+
+当前发布包没有 Apple Developer ID，也没有公证。构建配置使用 `bundle.macOS.signingIdentity = "-"`，对 `.app` 做 ad-hoc 签名并封印资源。在本机 macOS 26 上，给这份封印后的包加上隔离属性再打开时，Gatekeeper 提示无法验证开发者，**系统设置 → 隐私与安全性** 里出现了 **Open Anyway**。
+
+v2.0.1 发布包只有链接器签名、资源未封印。同样加上隔离属性后，对话框是“已损坏 / 移到废纸篓”，隐私与安全性里没有 Open Anyway。
+
+要让普通用户双击即可打开、不再经过“仍要打开”，必须使用付费 Apple Developer 账号的 **Developer ID Application** 证书签名，并完成公证与 staple。仓库 Secrets 需要配置：
+
+- `APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` / `APPLE_SIGNING_IDENTITY`
+- `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`
+
+未配置这些 Secrets 时，发布流程会继续 ad-hoc 签名，不会改用空身份。
+
 ## 开发环境
 
 | 工具 | 版本 |

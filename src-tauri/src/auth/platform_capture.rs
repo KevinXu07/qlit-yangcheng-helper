@@ -514,6 +514,27 @@ pub fn parse_mac_service_order(text: &str) -> Vec<(String, String)> {
     out
 }
 
+/// 解析 `security login-keychain` / `default-keychain` 输出。
+/// 系统会打印带缩进和双引号的路径，例如 `    "/Users/me/Library/Keychains/login.keychain-db"`。
+/// 若不剥掉引号，后续 `-k` 会把引号当成路径的一部分，触发
+/// `SecCertificateAddToKeychain: The specified keychain could not be found`。
+pub fn parse_security_keychain_path(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let unquoted = trimmed
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(trimmed)
+        .trim();
+    if unquoted.is_empty() {
+        None
+    } else {
+        Some(unquoted.to_string())
+    }
+}
+
 /// 解析 `route -n get default` 输出中的 `interface: en0`。
 pub fn parse_default_interface(text: &str) -> Option<String> {
     for line in text.lines() {
@@ -663,22 +684,52 @@ pub fn macos_restore(snapshot: &PlatformSnapshot) -> AppResult<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn login_keychain() -> AppResult<String> {
+fn security_keychain_path(args: &[&str], what: &str) -> AppResult<String> {
     let output = command("security")
-        .args(["default-keychain", "-d", "user"])
+        .args(args)
         .output()
         .map_err(AppError::from)?;
-    check_status(&output, "读取默认钥匙串")?;
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    check_status(&output, what)?;
+    parse_security_keychain_path(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| {
+        AppError::new(
+            ErrorCode::Internal,
+            format!("{what}失败：未能解析钥匙串路径"),
+        )
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn login_keychain() -> AppResult<String> {
+    if let Ok(path) = security_keychain_path(&["login-keychain"], "读取登录钥匙串") {
+        if Path::new(&path).exists() {
+            return Ok(path);
+        }
+    }
+    if let Ok(path) = security_keychain_path(&["default-keychain", "-d", "user"], "读取默认钥匙串")
+    {
+        if Path::new(&path).exists() {
+            return Ok(path);
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let fallback = PathBuf::from(home).join("Library/Keychains/login.keychain-db");
+        if fallback.exists() {
+            return Ok(fallback.display().to_string());
+        }
+    }
+    Err(AppError::new(
+        ErrorCode::Internal,
+        "未找到登录钥匙串，无法安装抓取证书",
+    ))
 }
 
 #[cfg(target_os = "macos")]
 pub fn install_ca(pem_path: &Path) -> AppResult<()> {
     let keychain = login_keychain()?;
+    // 用户级信任，不用 -d（-d 写管理员证书库，需要提权）。系统会弹出确认框。
     let output = command("security")
         .args([
             "add-trusted-cert",
-            "-d",
             "-r",
             "trustRoot",
             "-k",
@@ -691,8 +742,28 @@ pub fn install_ca(pem_path: &Path) -> AppResult<()> {
 }
 
 #[cfg(target_os = "macos")]
+fn export_capture_ca_pem(keychain: &str) -> Option<PathBuf> {
+    let output = command("security")
+        .args(["find-certificate", "-c", CA_CN, "-p", keychain])
+        .output()
+        .ok()?;
+    if !output.status.success() || output.stdout.is_empty() {
+        return None;
+    }
+    let path = std::env::temp_dir().join(format!("qlit-capture-ca-{}.pem", std::process::id()));
+    std::fs::write(&path, &output.stdout).ok()?;
+    Some(path)
+}
+
+#[cfg(target_os = "macos")]
 pub fn remove_ca() -> AppResult<()> {
     let keychain = login_keychain()?;
+    if let Some(pem_path) = export_capture_ca_pem(&keychain) {
+        let _ = command("security")
+            .args(["remove-trusted-cert", &pem_path.display().to_string()])
+            .output();
+        let _ = std::fs::remove_file(&pem_path);
+    }
     let output = command("security")
         .args(["delete-certificate", "-c", CA_CN, &keychain])
         .output()
@@ -994,6 +1065,45 @@ mod tests {
         assert_eq!(
             parse_default_interface("   interface: en0\n"),
             Some("en0".to_string())
+        );
+    }
+
+    #[test]
+    fn parses_quoted_security_keychain_path() {
+        assert_eq!(
+            parse_security_keychain_path(
+                "    \"/Users/lume/Library/Keychains/login.keychain-db\"\n"
+            )
+            .as_deref(),
+            Some("/Users/lume/Library/Keychains/login.keychain-db")
+        );
+        assert_eq!(
+            parse_security_keychain_path("/Users/lume/Library/Keychains/login.keychain-db")
+                .as_deref(),
+            Some("/Users/lume/Library/Keychains/login.keychain-db")
+        );
+        assert_eq!(parse_security_keychain_path("   \n"), None);
+        assert_eq!(parse_security_keychain_path("\"\""), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn live_login_keychain_output_needs_quote_stripping() {
+        let output = std::process::Command::new("security")
+            .args(["login-keychain"])
+            .output()
+            .expect("security login-keychain");
+        assert!(output.status.success());
+        let raw = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            raw.contains('"'),
+            "security login-keychain still prints a quoted path: {raw:?}"
+        );
+        let path = parse_security_keychain_path(&raw).expect("parse keychain path");
+        assert!(!path.contains('"'), "{path}");
+        assert!(
+            std::path::Path::new(&path).exists(),
+            "parsed keychain path should exist: {path}"
         );
     }
 }
