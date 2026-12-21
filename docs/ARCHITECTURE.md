@@ -224,7 +224,7 @@ student JSESSIONID
 | 前端类型 | `vue-tsc` | 通过 |
 | Rust 静态检查 | `cargo fmt --check` / `clippy -D warnings` | 通过 |
 | 真实账号端到端 | 需用户环境 | **未验证（受阻塞）** |
-| macOS / Linux 实机 | 需对应平台 | **未验证** |
+| macOS / Linux 实机 | 需对应平台 | Linux 自动抓取启停已在 Ubuntu 验证；真实微信登录 **未验证** |
 
 ## 15. 关键决策
 

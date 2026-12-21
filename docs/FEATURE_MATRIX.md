@@ -12,7 +12,7 @@
 | 功能 | 旧 win | 旧 mac | V2 状态 | 平台差异 | 证据 |
 | --- | --- | --- | --- | --- | --- |
 | session 有效性探活 | ✔ | ✔ | **验证** | 无 | `campus/session.rs` 9 项单元测试；mock 集成测试 |
-| 自动抓取（本地代理/根证书/系统代理） | ✔ | ✔ | **验证** | 仅 Windows/macOS；只解密 pass.qlit.edu.cn，其余直通；结束后恢复并移除证书。macOS 需剥掉 `security login-keychain` 输出中的引号后再写登录钥匙串 | `auth/capture.rs`、`auth/proxy.rs`、`auth/platform_capture.rs`；隧道 mock 测试 + 钥匙串路径解析单测 |
+| 自动抓取（本地代理/根证书/系统代理） | ✔ | ✔ | **验证** | Windows/macOS/Linux；只解密 pass.qlit.edu.cn，其余直通；结束后恢复并移除证书。macOS 需剥掉 `security login-keychain` 输出中的引号后再写登录钥匙串。Linux 走 GNOME `gsettings` 或 KDE `kwriteconfig`，CA 写入用户 NSS（`certutil`），系统证书库在 root/`pkexec` 可用时一并更新 | `auth/capture.rs`、`auth/proxy.rs`、`auth/platform_capture.rs`、`auth/linux_capture.rs`；隧道 mock 测试 + 钥匙串/Linux 代理与证书参数单测 |
 | 手动粘贴 JSESSIONID | ✘ | ✔ | **实现** | 无 | `AuthService::import_session` + 账号页 |
 | Cookie 格式归一化 | ✘ | ✔ | **验证** | 无 | `normalize_session_input` 单元测试 |
 | 导入前强制校验 | ✘ | 部分 | **实现** | 无 | 只有校验通过才写入安全存储 |
@@ -113,7 +113,7 @@
 | Windows | ARM64 | 未构建 | 未验证 | CI 矩阵预留 |
 | macOS | ARM64 | 可构建 | 部分验证 | ad-hoc 封印与 Gatekeeper“已损坏”已在 macOS 26 复现；完整 Developer ID 公证仍未配置 |
 | macOS | x86_64 | 未构建 | 未验证 | 同上 |
-| Linux | x86_64 / ARM64 | 未构建 | 未验证 | CI 预留；依赖 WebKitGTK |
+| Linux | x86_64 / ARM64 | 可构建 | 部分验证 | 依赖 WebKitGTK。自动抓取已在 Ubuntu 云主机验证代理/NSS/启停恢复；真实微信 Linux 登录仍未验证 |
 
 ## 6. 明确未做
 

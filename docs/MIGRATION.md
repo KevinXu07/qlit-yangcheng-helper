@@ -71,4 +71,4 @@
 | pnpm | 9.x（`corepack pnpm …`） |
 | Rust | stable ≥ 1.88（keyring 4 要求） |
 | Tauri | 2.x |
-| Linux 依赖 | `libwebkit2gtk-4.1-dev`、`libappindicator3-dev` 等（见 CI） |
+| Linux 依赖 | `libwebkit2gtk-4.1-dev`、`libappindicator3-dev` 等（见 CI）；自动抓取另需 `libnss3-tools` 与 GNOME/KDE 代理工具 |

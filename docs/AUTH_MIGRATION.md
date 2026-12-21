@@ -1,7 +1,8 @@
 # 凭据获取与安全边界（AUTH_MIGRATION）
 
 获取登录凭据有两种方式：**自动抓取**（本机临时代理）与**手动导入**。
-自动抓取在 Windows/macOS 上实现，Linux 上不可用并明确提示。
+自动抓取在 Windows、macOS 与 Linux 上实现。Linux 需要 GNOME 或 KDE Plasma
+的系统代理管理工具；两者都不可用时返回明确错误，并提示改用手动导入。
 
 ## 1. 自动抓取怎么工作
 
@@ -10,10 +11,15 @@
 2. 把 CA 安装到当前用户信任库（Windows：`certutil -addstore Root`；
    macOS：先解析 `security login-keychain` 返回的带引号路径，再
    `security add-trusted-cert -r trustRoot` 写入登录钥匙串的用户信任设置。
-   系统可能弹出确认框）。
+   系统可能弹出确认框；Linux：用 `certutil` 写入 `~/.pki/nssdb`，供
+   Chromium / 微信 Linux 使用。若当前是 root，或图形会话里有可用的
+   PolicyKit 代理，再同步写入系统证书库：Debian/Ubuntu 用
+   `update-ca-certificates`，Fedora/Arch 用 `update-ca-trust`。
+   NSS 成功而系统库未能更新时继续抓取，并在日志中说明只更新了一处）。
 3. 快照当前系统代理（及 Windows 的 WebView2 环境变量），
    写入恢复快照 `capture-state.json`，再把系统代理设为 `127.0.0.1:<随机端口>`，
-   Windows 同时给 WebView2 加 `--proxy-server` 参数。
+   Windows 同时给 WebView2 加 `--proxy-server` 参数。Linux 会同时处理
+   已检测到的 GNOME（`org.gnome.system.proxy*`）与 KDE（`kioslaverc`）设置。
 4. 用户完全退出微信（含托盘）后重新打开，在微服务里完成登录；
    代理只对 `pass.qlit.edu.cn` 做 TLS 解密，并校验其请求 Cookie 中的
    `JSESSIONID`，校验通过才结束抓取。其他域名走原始 TCP 直通，不解密。
@@ -64,4 +70,6 @@
 代理核心（CONNECT 直通、qlit 域名解密转发、Cookie 捕获与校验门控）有
 自动化测试；Windows 已于 2026-12-15 在真实微信登录环境端到端验证通过
 （h2 解密 + 重定向透传 + 链式原代理）。macOS 钥匙串路径解析已在本机复现并修正；
-真实微信登录抓取仍需用本人账号再走一遍。
+真实微信登录抓取仍需用本人账号再走一遍。Linux 已在 Ubuntu 环境验证
+GNOME 代理快照/应用/恢复与 NSS 证书安装/删除；真实微信 Linux 登录仍需实机确认。
+无 GNOME/KDE 代理工具、无 `certutil`、或非图形会话无法提权时，应改用手动导入。

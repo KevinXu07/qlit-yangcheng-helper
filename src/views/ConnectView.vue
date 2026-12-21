@@ -213,7 +213,7 @@ watch(
               </p>
             </div>
 
-            <!-- 自动抓取：已验证的 Windows/macOS 能力，保留在手动区内 -->
+            <!-- 自动抓取：Windows/macOS/Linux，保留在手动区内 -->
             <div v-if="capture && !capture.blocked" class="capture-block">
               <div class="capture-head">
                 <span class="capture-title">自动抓取微信登录</span>
