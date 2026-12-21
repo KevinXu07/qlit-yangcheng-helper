@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 import { NButton, NInput, useDialog } from "naive-ui";
-import { CircleAlert, ClipboardList, RefreshCw, Send } from "lucide-vue-next";
+import { CircleAlert, ClipboardList, RefreshCw, Send, Sparkles } from "lucide-vue-next";
 
-import { errorText } from "../../api/ipc";
+import { errorText, ipc } from "../../api/ipc";
 import { useAuthStore } from "../../stores/auth";
 import { useGrowthStore } from "../../stores/growth";
 import { useStudioStore } from "../../stores/studio";
-import { askConfirm, growthDatePart } from "../../utils/growth";
+import { askConfirm, growthDatePart, planFillContextHint } from "../../utils/growth";
 import GrowthTermField from "./GrowthTermField.vue";
 
 const props = defineProps<{ active: boolean }>();
@@ -16,18 +17,52 @@ const auth = useAuthStore();
 const growth = useGrowthStore();
 const studio = useStudioStore();
 const dialog = useDialog();
+const router = useRouter();
 
 const text = ref("");
 /** 确认框打开期间不允许再次触发，避免叠出多个确认框。 */
 const confirming = ref(false);
+const aiConfigured = ref(false);
+const aiStatusReady = ref(false);
+const snapshotError = ref("");
+/** 面板自己的填写序号：离开或重复点击后丢弃过期结果。 */
+let fillSeq = 0;
 
 const readonly = computed(() => auth.demo);
+const habits = computed(() => auth.snapshot?.categories ?? []);
+const recordCount = computed(() => auth.snapshot?.records.length ?? 0);
+const snapshotLoading = computed(
+  () => auth.loadingSnapshot || (!auth.snapshot && !snapshotError.value),
+);
+const contextHint = computed(() =>
+  planFillContextHint({
+    loading: snapshotLoading.value && !auth.snapshot,
+    error: snapshotError.value,
+    habits: habits.value,
+    recordCount: recordCount.value,
+  }),
+);
+
 const submitDisabled = computed(
   () =>
     !text.value.trim() ||
     growth.planSaving ||
+    growth.planFilling ||
     confirming.value ||
     !growth.canSubmit,
+);
+
+const aiFillDisabled = computed(
+  () =>
+    readonly.value ||
+    growth.planSaving ||
+    growth.planFilling ||
+    confirming.value ||
+    snapshotLoading.value ||
+    !!snapshotError.value ||
+    !habits.value.length ||
+    !aiStatusReady.value ||
+    !aiConfigured.value,
 );
 
 /** 供页面离开守卫判断是否有未提交的草稿。 */
@@ -37,23 +72,103 @@ function hasDraft(): boolean {
 
 defineExpose({ hasDraft });
 
+async function refreshAiConfigured(): Promise<void> {
+  if (readonly.value) {
+    aiConfigured.value = false;
+    aiStatusReady.value = true;
+    return;
+  }
+  try {
+    aiConfigured.value = await ipc.aiConfigured();
+  } catch {
+    aiConfigured.value = false;
+  } finally {
+    aiStatusReady.value = true;
+  }
+}
+
+async function ensureSnapshot(): Promise<void> {
+  snapshotError.value = "";
+  if (auth.snapshot) return;
+  try {
+    await auth.loadSnapshot();
+  } catch (error) {
+    snapshotError.value = errorText(error);
+  }
+}
+
 watch(
   () => props.active,
   (active) => {
-    if (active && !growth.plansLoaded && !growth.plansLoading) {
+    if (!active) return;
+    if (!growth.plansLoaded && !growth.plansLoading) {
       void growth.loadPlans();
     }
+    void ensureSnapshot();
+    void refreshAiConfigured();
   },
   { immediate: true },
+);
+
+watch(
+  () => [auth.demo, auth.session.stored, auth.session.masked] as const,
+  () => {
+    fillSeq += 1;
+    snapshotError.value = "";
+    if (props.active) {
+      void ensureSnapshot();
+      void refreshAiConfigured();
+    }
+  },
 );
 
 async function refresh(): Promise<void> {
   await growth.loadPlans();
 }
 
+async function fillWithAi(): Promise<void> {
+  if (aiFillDisabled.value) {
+    if (!aiConfigured.value && !readonly.value) {
+      studio.showToast("info", "请先在设置中配置 AI");
+    }
+    return;
+  }
+  if (text.value.trim()) {
+    confirming.value = true;
+    let ok = false;
+    try {
+      ok = await askConfirm(dialog, {
+        kind: "warning",
+        title: "替换当前计划内容？",
+        content: "AI 填写会覆盖输入框中已有的文字，生成后仍可继续修改。",
+        positiveText: "替换",
+        negativeText: "取消",
+      });
+    } finally {
+      confirming.value = false;
+    }
+    if (!ok) return;
+  }
+
+  const seq = ++fillSeq;
+  try {
+    const result = await growth.fillPlan(text.value);
+    if (seq !== fillSeq || !result) return;
+    text.value = result.content;
+    const warning = result.warnings.filter(Boolean).join("；");
+    studio.showToast(
+      warning ? "warning" : "success",
+      warning ? `已填入计划草稿。${warning}` : "已填入计划草稿，请检查后提交",
+    );
+  } catch (error) {
+    if (seq !== fillSeq) return;
+    studio.showToast("error", errorText(error));
+  }
+}
+
 /** 校验后弹出确认框；计划提交后无法修改或删除，不允许直接提交。 */
 async function confirmSubmit(): Promise<void> {
-  if (readonly.value || growth.planSaving || confirming.value) return;
+  if (readonly.value || growth.planSaving || growth.planFilling || confirming.value) return;
   const content = text.value.trim();
   if (!content) {
     studio.showToast("info", "请填写计划内容");
@@ -126,22 +241,54 @@ async function submit(content: string): Promise<void> {
             :placeholder="
               readonly ? '示例模式不可提交' : '写下本学期的养成计划（最多 500 字），Ctrl+Enter 提交'
             "
-            :disabled="growth.planSaving || readonly"
+            :disabled="growth.planSaving || growth.planFilling || readonly"
             @keydown.ctrl.enter.prevent="confirmSubmit"
           />
         </label>
+        <div class="growth-ai-hint">
+          <span>{{ contextHint }}</span>
+          <button
+            v-if="snapshotError"
+            type="button"
+            class="text-action"
+            @click="ensureSnapshot"
+          >
+            重试
+          </button>
+          <button
+            v-if="!readonly && aiStatusReady && !aiConfigured"
+            type="button"
+            class="text-action"
+            @click="router.push('/settings')"
+          >
+            去设置
+          </button>
+          <span v-if="readonly">示例模式不可使用 AI 填写</span>
+          <span v-else-if="aiStatusReady && !aiConfigured">请先配置 AI</span>
+        </div>
         <div class="growth-form-foot">
           <span class="growth-hint">计划将提交到上方学期，提交后无法修改或删除，可在右侧查看。</span>
-          <n-button
-            type="primary"
-            class="growth-submit"
-            :loading="growth.planSaving"
-            :disabled="submitDisabled"
-            @click="confirmSubmit"
-          >
-            <template #icon><Send :size="16" :stroke-width="1.8" /></template>
-            提交计划
-          </n-button>
+          <div class="growth-form-actions">
+            <n-button
+              class="growth-ai-fill"
+              :loading="growth.planFilling"
+              :disabled="aiFillDisabled"
+              @click="fillWithAi"
+            >
+              <template #icon><Sparkles :size="16" :stroke-width="1.8" /></template>
+              AI 填写
+            </n-button>
+            <n-button
+              type="primary"
+              class="growth-submit"
+              :loading="growth.planSaving"
+              :disabled="submitDisabled"
+              @click="confirmSubmit"
+            >
+              <template #icon><Send :size="16" :stroke-width="1.8" /></template>
+              提交计划
+            </n-button>
+          </div>
         </div>
       </div>
     </section>

@@ -111,7 +111,7 @@ export const useAppStore = defineStore("app", () => {
     updateProgress.value = event;
   }
 
-  const version = computed(() => boot.value?.version ?? "2.0.1");
+  const version = computed(() => boot.value?.version ?? "2.0.2");
   const platformLabel = computed(() =>
     boot.value ? `${boot.value.os} / ${boot.value.arch}` : "",
   );

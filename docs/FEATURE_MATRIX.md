@@ -82,6 +82,7 @@
 | --- | --- | --- | --- | --- |
 | 制定计划列表 | ✔ | **验证** | `lk=65160245`，`sign(now)` | `campus/growth.rs` 解析单测 + `mock_campus` 集成测试 |
 | 新增制定计划 | ✔ | **验证** | `lk=08667586`，`CONTENT`+`XNXQID`+`sign(term, now)` | 集成测试校验请求体 |
+| AI 填写计划草稿 | — | **实现** | 按自选好习惯（`lk=07605502`）生成；若已有行为记录则一并纳入；只回填草稿不提交 | `ai/plan.rs` 提示词/解析/超长校验单测 |
 | 养成活动列表 | ✔ | **验证** | `lk=90538554`，返回 `XNXQ/NUM/SCORE/FLAG` | 单测 + 集成测试 |
 | 新增养成活动 | ✔ | **验证** | `lk=01737731`，`INFO{XNXQID,HDXQ,IMGS,ID}`；HTML 非空/长度校验 | 集成测试校验请求体 |
 | 活动图片上传 | ✔ | **验证** | `POST /yangchengjiaoyu/uploadHuoDongImg` multipart；PNG/JPG/GIF/WEBP/BMP，≤10 MB | Base64/multipart 单测 + 集成测试 |

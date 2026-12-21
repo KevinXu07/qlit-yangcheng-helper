@@ -38,6 +38,24 @@ export function isUncertainWriteCode(code: string): boolean {
   return code === "TIMEOUT" || code === "NETWORK";
 }
 
+/** 计划页 AI 填写的上下文提示：加载中、失败、仅好习惯、或好习惯+记录条数。 */
+export function planFillContextHint(input: {
+  loading: boolean;
+  error?: string;
+  habits: string[];
+  recordCount: number;
+}): string {
+  if (input.loading) return "正在读取自选好习惯与行为记录…";
+  const error = input.error?.trim() ?? "";
+  if (error) return error;
+  const habits = input.habits.map((habit) => habit.trim()).filter(Boolean);
+  if (!habits.length) return "未获取到自选好习惯";
+  if (input.recordCount > 0) {
+    return `基于自选好习惯 + ${input.recordCount} 条行为记录`;
+  }
+  return `基于自选好习惯：${habits.join("、")}`;
+}
+
 /** 列表中内容（去首尾空白后）与给定文本完全一致的计划条数。 */
 export function countPlansWithContent(plans: GrowthPlan[], content: string): number {
   const target = content.trim();

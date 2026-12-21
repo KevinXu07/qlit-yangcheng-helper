@@ -308,7 +308,7 @@ fn labeled_loose() -> &'static Regex {
     })
 }
 
-fn json_field(data: &Value, keys: &[&str]) -> String {
+pub(crate) fn json_field(data: &Value, keys: &[&str]) -> String {
     for key in keys {
         if let Some(value) = data.get(*key) {
             if let Some(s) = value.as_str() {

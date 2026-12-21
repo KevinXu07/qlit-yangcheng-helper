@@ -690,10 +690,36 @@ html[data-reduce-motion="1"] *::after {
   line-height: 1.55;
 }
 
+.growth-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.growth-ai-fill,
 .growth-submit {
   height: 40px;
   min-width: 108px;
-  margin-left: auto;
+}
+
+.growth-ai-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text-soft);
+  line-height: 1.55;
+}
+
+.growth-ai-hint .text-action {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
 }
 
 .growth-icon-btn {

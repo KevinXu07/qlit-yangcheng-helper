@@ -614,6 +614,17 @@ pub struct GrowthPlan {
     pub content: String,
 }
 
+/// AI 填写计划的草稿结果。只回填前端输入框，不提交到校园平台。
+#[derive(Debug, Clone, Serialize)]
+pub struct GrowthPlanFillResult {
+    pub content: String,
+    /// `habits`：仅自选好习惯；`habits_and_records`：好习惯 + 行为记录。
+    pub source: String,
+    pub habit_count: u32,
+    pub record_count: u32,
+    pub warnings: Vec<String>,
+}
+
 /// 养成活动记录（lk=90538554）：每学期一条汇总，NUM=参加活动篇数。
 #[derive(Debug, Clone, Serialize)]
 pub struct GrowthActivity {

@@ -47,6 +47,7 @@ function reloadActiveTab(): void {
   switch (activeTab.value) {
     case "plan":
       void growth.loadPlans();
+      void auth.loadSnapshot().catch(() => undefined);
       break;
     case "activity":
       void growth.loadActivities();
@@ -83,10 +84,19 @@ onMounted(async () => {
   if (!growth.context && !growth.contextLoading) {
     void growth.loadContext();
   }
-  if (!auth.demo && !auth.snapshot) {
+  if (!auth.snapshot) {
     void auth.loadSnapshot().catch(() => undefined);
   }
 });
+
+watch(
+  () => [activeTab.value, connected.value] as const,
+  ([tab, isConnected]) => {
+    if (tab === "plan" && isConnected && !auth.snapshot && !auth.loadingSnapshot) {
+      void auth.loadSnapshot().catch(() => undefined);
+    }
+  },
+);
 
 // 计划/活动提交后不可撤销，草稿只存在于页面内：离开前确认，避免误丢。
 // 各标签页用 v-show 常驻，切换标签不会丢草稿，无需拦截。
